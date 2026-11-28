@@ -20,6 +20,7 @@ var imageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type execution struct {
+	Completion      *completion      `json:"completion,omitempty"`
 	DesiredStop     string           `json:"desired_stop,omitempty"`
 	StopReason      string           `json:"stop_reason,omitempty"`
 	StopRequestedAt string           `json:"stop_requested_at,omitempty"`
@@ -64,6 +65,11 @@ func (j *journal) emit(state, reason string, c *containerInfo) error {
 	}
 	if terminalState(state) {
 		event.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if r.Runtime != nil && r.Runtime.Completion != nil {
+			event.FinishedAt = r.Runtime.Completion.FinishedAt
+			result := r.Runtime.Completion.Result
+			event.Result = &result
+		}
 	}
 	r.Report.Event = event
 	r.Acked = false

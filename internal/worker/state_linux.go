@@ -148,7 +148,7 @@ func validRecord(r *record, generation string) bool {
 		return false
 	}
 	switch p.Event.State {
-	case "preparing", "running", "finalizing", "unknown", "failed", "cancelled", "timed_out":
+	case "preparing", "running", "finalizing", "unknown", "succeeded", "failed", "cancelled", "timed_out":
 	default:
 		return false
 	}
@@ -169,6 +169,9 @@ func validRecord(r *record, generation string) bool {
 		if !containerID.MatchString(r.Runtime.ContainerID) || !imageID.MatchString(r.Runtime.ImageID) || r.Runtime.TimeoutSeconds == 0 || r.Runtime.TimeoutSeconds > 86400 {
 			return false
 		}
+	}
+	if !validCompletion(r) {
+		return false
 	}
 	if terminalState(p.Event.State) {
 		_, err := time.Parse(time.RFC3339Nano, p.Event.FinishedAt)

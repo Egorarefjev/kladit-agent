@@ -78,6 +78,12 @@ func Run(ctx context.Context, options Options) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if err = j.completeOutput(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 		observeCtx, done := context.WithTimeout(ctx, 2*time.Second)
 		err = j.tick(observeCtx, docker, options, nil, false)
 		done()
