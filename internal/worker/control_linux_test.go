@@ -39,6 +39,9 @@ func acknowledge(t *testing.T, j *journal) {
 }
 func poll(t *testing.T, j *journal, d *dockerClient, options Options) {
 	t.Helper()
+	if err := j.completeOutput(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if err := j.tick(context.Background(), d, options, nil, false); err != nil {
 		t.Fatal(err)
 	}

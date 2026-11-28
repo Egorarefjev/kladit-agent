@@ -12,16 +12,23 @@ import (
 	"time"
 )
 
+// JobResult describes the locally persisted output, never its contents.
+type JobResult struct {
+	Status    string `json:"status"`
+	StorageID string `json:"storage_id,omitempty"`
+}
+
 // JobEvent is one durable report replayed unchanged until acknowledged.
 type JobEvent struct {
-	Seq         uint64 `json:"seq"`
-	State       string `json:"state"`
-	FinishedAt  string `json:"finished_at,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	ContainerID string `json:"container_id,omitempty"`
-	StartedAt   string `json:"started_at,omitempty"`
-	ExitCode    *int   `json:"exit_code,omitempty"`
-	OOMKilled   *bool  `json:"oom_killed,omitempty"`
+	Result      *JobResult `json:"result,omitempty"`
+	Seq         uint64     `json:"seq"`
+	State       string     `json:"state"`
+	FinishedAt  string     `json:"finished_at,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+	ContainerID string     `json:"container_id,omitempty"`
+	StartedAt   string     `json:"started_at,omitempty"`
+	ExitCode    *int       `json:"exit_code,omitempty"`
+	OOMKilled   *bool      `json:"oom_killed,omitempty"`
 }
 
 // JobReport binds an event to the existing machine's assignment.

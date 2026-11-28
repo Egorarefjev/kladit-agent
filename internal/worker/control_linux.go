@@ -166,6 +166,13 @@ func (j *journal) advanceExit() (bool, error) {
 			return true, j.emit("finalizing", run.StopReason, c)
 		}
 	}
+	if run.Exit != nil {
+		if run.Completion == nil {
+			return true, nil
+		}
+		state, reason := completionOutcome(r)
+		return true, j.emit(state, reason, nil)
+	}
 	if run.StopReason != "" {
 		state := "cancelled"
 		if run.StopReason == "TIMEOUT" || run.StopReason == "PREPARATION_TIMEOUT" {
@@ -173,5 +180,5 @@ func (j *journal) advanceExit() (bool, error) {
 		}
 		return true, j.emit(state, run.StopReason, nil)
 	}
-	return true, nil // Natural success still requires durable output completion in step 8.
+	return true, nil
 }

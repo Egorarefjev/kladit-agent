@@ -1,10 +1,10 @@
-# Opt-in worker — Jobs steps 3–6b
+# Opt-in worker — Jobs steps 3–8a
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
-Application step 5 (#64) is verified merged into dev at `c80508b`; agent step 4
-(#16) at `369479b`; step 6a (#17) at `8e90e70`. Step 6b starts from agent dev `8e90e70`. Main was not rechecked
-for this stage at the owner's request. Feature PRs target agent dev.
+Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
+agent step 6b (#18) is merged at `e433322`. Step 8a starts from that agent dev.
+Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
 | --- | --- | --- | --- | --- |
@@ -12,7 +12,9 @@ for this stage at the owner's request. Feature PRs target agent dev.
 | 4 | [agent #16](https://github.com/Egorarefjev/kladit-agent/pull/16) | Merged in dev, 369479b | Deterministic create; durable one-way start intent; inspect-only recovery; CPU/RAM/GPU profile; readiness remains false | 5 |
 | 5 | [app #64](https://github.com/Egorarefjev/kladit/pull/64) | Merged in dev, c80508b | Bounded backend log chunks | 6a |
 | 6a | [agent #17](https://github.com/Egorarefjev/kladit-agent/pull/17) | Merged in dev, 8e90e70 | Local cancel/timeout independent of sync; persisted TERM/KILL and exit evidence; readiness remains false | 6b |
-| 6b | [agent #18](https://github.com/Egorarefjev/kladit-agent/pull/18) | Awaiting merge into dev | Independent bounded durable stdout/stderr delivery; restart/retry and truncation; readiness remains false | 7: application result read/relay after confirmed merge |
+| 6b | [agent #18](https://github.com/Egorarefjev/kladit-agent/pull/18) | Merged in dev, e433322 | Independent bounded durable stdout/stderr delivery; restart/retry and truncation; readiness remains false | 7 |
+| 7a/7b | [app #65](https://github.com/Egorarefjev/kladit/pull/65), [#66](https://github.com/Egorarefjev/kladit/pull/66) | Merged in dev, 132e396 | Owner-scoped result read control, streaming relay/Range, lifecycle guards | 8a |
+| 8a | This PR | Pending review | Durable local output completion and ordered terminal reporting | 8b: bounded output listing; then file streaming/Range and drain in separate PRs |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -41,9 +43,9 @@ private token, never an argv/env bearer. Worker directories are 0700, files 0600
 worker still advertises `preflight_ok:false`; the real backend cannot grant a normal
 start permit. This PR supplies and tests Docker execution/reconciliation internally,
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
-result finalization in step 8, and full activation/GUI after step 9 verification.
-A Docker exit is reported as `finalizing`, never prematurely as `succeeded`;
-the slot remains reserved until a later durable completion implementation.
+local result finalization in step 8a, and full activation/GUI after step 9 verification.
+A Docker exit is reported as `finalizing`; terminal success additionally requires durable
+local output completion. Listing, download, resource allowlists and drain remain pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -125,8 +127,8 @@ After restart or a lost create/start response, inspect before any new sync/start
 - Running/exited after intent: report the first start once; then observe, never restart.
 - Created/absent after intent, mismatched labels/ID/image or unknown state: preserve
   the reservation and report `unknown`; never retry start.
-- Exit: retain output/container and report `finalizing`; later completion must prove
-  local result persistence before releasing the slot.
+- Exit: retain output/container and report `finalizing`; durable local completion
+  must precede terminal reporting and the ACK that releases the slot.
 
 An unacknowledged event is replayed unchanged. Durable terminal tombstones survive
 restarts and redelivery. Step 3 terminal journal records are still readable. Files
@@ -150,8 +152,8 @@ A successful signal response is not exit proof: inspect must observe an exit bef
 terminal status. An absent container after start intent remains unknown/reserved.
 An exit observed before stop begins wins over a late cancel. Pending lifecycle reports
 remain byte-for-byte stable until ACK; durable exit evidence waits locally, then
-running/finalizing/terminal reports advance in order. Natural exits remain finalizing
-until result persistence is implemented in step 8. Stopped containers/output are kept.
+running/finalizing/terminal reports advance in order. Natural exits proceed through finalizing and local completion (8a). Stopped
+containers/output are kept.
 
 Stopping the supervisor itself releases the journal lock and preserves its state;
 it does not kill a workload merely for a service restart. Local timeout needs a running
@@ -197,14 +199,41 @@ Docker's existing local/non-blocking 10 MiB log configuration stays bounded. Log
 are best effort before capture: Docker can drop bytes under buffer pressure, or
 rotate before a first cursor exists, without exposing a loss counter. Those losses
 cannot be proved by this API; this is not a lossless audit log. Observed cursor
-losses are always marked. Full result persistence/finalization remains step 8.
+losses are always marked. Local completion is described below; result reading/streaming remains pending.
+
+## Local output completion (8a)
+
+After durable, identity-checked Docker exit evidence, synchronize regular files and
+then directories bottom-up, including the private output's ancestors. Traversal is
+anchored with os.Root, no-follow/nonblocking opens and inode checks; symlinks,
+hardlinks, special files and nesting beyond 64 levels fail completion. Directory
+entries are read in batches of 128; no file contents are buffered or sent.
+
+The existing atomic/fsynced journal stores the result and completion time without
+waiting for network availability or changing any pending report. After ACKs, reports
+advance through running/finalizing/terminal. Success requires exit 0, no OOM and
+`result: {status: "stored_on_worker", storage_id: "default"}`. Nonzero exit/OOM fail;
+output synchronization errors record `result.status: "failed"` and `RESULT_FAILED`.
+An already established cancel/timeout keeps its outcome, with the retained partial
+output's result status. An interrupted supervisor leaves completion pending for
+restart; it never restarts compute. Stopped-before-start attempts retain the existing
+terminal path without an output result.
+
+Terminal reports replay unchanged across restart and redelivery; ACK moves them into
+existing tombstones and frees the slot. Files/container remain on the worker. Only
+default local storage is supported. Kernel fsync calls cannot be interrupted by Go
+context cancellation; traversal checks cancellation between entries. Completion runs
+after compute has stopped and outside Docker observation deadlines. This relies on
+filesystem/device fsync guarantees and a dedicated host with no external output writers;
+it is not an immutable snapshot or protection against a compromised host.
 
 ## Code and verification
 
 One internal worker package: supervisor in worker_linux.go; assignment/ACK transitions
 in state_linux.go; persistence in journal_linux.go; spec/hash validation in spec_linux.go;
 Docker HTTP in docker_linux.go, the shared profile builder/validator in
-container_profile_linux.go, reconciliation in runner_linux.go; local stop/exit transitions in control_linux.go; bounded spool/collection in logs_linux.go; local NVIDIA
+container_profile_linux.go, reconciliation in runner_linux.go; local stop/exit transitions in control_linux.go; bounded spool/collection in logs_linux.go; output durability/terminal validation in
+completion_linux.go; local NVIDIA
 preflight in gpu_linux.go. No service/repository abstractions or dependencies added. Read-only preflight reuses
 the same Unix HTTP client with its own five-second deadline and bounded response.
 

@@ -150,12 +150,15 @@ func TestLogsDurableReplayTerminalTailAndQuota(t *testing.T) {
 	engine.mu.Unlock()
 	for i := 0; i < 3; i++ {
 		poll(t, j, d, options)
+		if terminalState(j.state.Current.Report.Event.State) {
+			break
+		}
 		if !j.state.Current.Acked {
 			acknowledge(t, j)
 		}
 	}
-	if err := j.emit("cancelled", "CANCEL_REQUESTED", nil); err != nil {
-		t.Fatal(err)
+	if !terminalState(j.state.Current.Report.Event.State) {
+		t.Fatal("exit did not reach terminal report")
 	}
 	id := j.state.Current.Assignment.AttemptID
 	saved := *j.state.Current

@@ -341,6 +341,11 @@ func TestDockerNativeRunner(t *testing.T) {
 				t.Fatal("native output missing", err)
 			}
 			verifyNativeLogs(t, d, j.state.Current)
+			acknowledge(t, j)
+			poll(t, j, d, options)
+			if j.state.Current.Report.Event.State != "succeeded" || j.state.Current.Report.Event.Result == nil || j.state.Current.Report.Event.Result.Status != "stored_on_worker" {
+				t.Fatal("native output completion missing")
+			}
 			return
 		}
 		if !r.Acked {
