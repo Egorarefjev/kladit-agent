@@ -260,7 +260,7 @@ func runLogTask(ctx context.Context, d *dockerClient, client *connection.Client,
 	return result
 }
 
-func (j *journal) logRecord(id string) (*record, error) {
+func (j *journal) attemptRecord(id string) (*record, error) {
 	if r := j.state.Current; r != nil && r.Assignment.AttemptID == id {
 		return r, nil
 	}
@@ -269,12 +269,12 @@ func (j *journal) logRecord(id string) (*record, error) {
 		return nil, err
 	}
 	if !validRecord(&r, j.state.Generation) {
-		return nil, fmt.Errorf("invalid log history")
+		return nil, fmt.Errorf("invalid attempt history")
 	}
 	return &r, nil
 }
 func (j *journal) saveLogs(result logResult) error {
-	r, err := j.logRecord(result.attempt)
+	r, err := j.attemptRecord(result.attempt)
 	if err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func (j *journal) nextLogRecord() (*record, error) {
 	for range min(len(j.logQueue), 16) {
 		id := j.logQueue[0]
 		j.logQueue = j.logQueue[1:]
-		r, err := j.logRecord(id)
+		r, err := j.attemptRecord(id)
 		if err != nil {
 			return nil, err
 		}

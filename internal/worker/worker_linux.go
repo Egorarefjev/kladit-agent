@@ -68,6 +68,7 @@ func Run(ctx context.Context, options Options) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var pending <-chan syncResult
+	var readPending <-chan error
 	var logPending <-chan logResult
 	var logCancel context.CancelFunc
 	nextLog := time.Time{}
@@ -107,7 +108,7 @@ func Run(ctx context.Context, options Options) error {
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
-			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1"}, ExecuteAllowed: allowed, PreflightOK: false}
+			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability}, ExecuteAllowed: allowed, PreflightOK: false}
 			if r := j.state.Current; r != nil && !r.Acked {
 				report := r.Report
 				request.Report = &report
@@ -150,6 +151,14 @@ func Run(ctx context.Context, options Options) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+		case readErr := <-readPending:
+			readPending = nil
+			if readErr != nil {
+				fatal = readErr
+				if err = j.noteStop("AGENT_REVOKED"); err != nil {
+					return err
+				}
+			}
 		case result := <-logPending:
 			logPending = nil
 			logCancel = nil
@@ -211,6 +220,15 @@ func Run(ctx context.Context, options Options) error {
 					return err
 				}
 				continue
+			}
+			if readPending == nil {
+				work := j.prepareResultReads(result.response.ReadRequests)
+				if len(work) > 0 {
+					finished := make(chan error, 1)
+					readPending = finished
+					calls.Add(1)
+					go func() { defer calls.Done(); finished <- runResultReads(ctx, client, options, j.root, work) }()
+				}
 			}
 			// Preparation may pull an image; an active execution only gets a bounded observation.
 			budget := 2 * time.Second
