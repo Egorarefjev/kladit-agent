@@ -16,11 +16,12 @@ import (
 )
 
 type journal struct {
-	logQueue   []string
-	logIndexed bool
-	root       *os.Root
-	lock       *os.File
-	state      journalState
+	drainLogBlocked bool
+	logQueue        []string
+	logIndexed      bool
+	root            *os.Root
+	lock            *os.File
+	state           journalState
 }
 
 func openJournal(path string) (*journal, error) {
@@ -68,7 +69,7 @@ func openJournal(path string) (*journal, error) {
 		j.state = journalState{Version: 1, Generation: fmt.Sprintf("%x-%x-%x-%x-%x", generation[:4], generation[4:6], generation[6:8], generation[8:10], generation[10:])}
 		err = j.save()
 	}
-	if err != nil || j.state.Version != 1 || !connection.ValidJobIdentity(j.state.Generation) {
+	if err != nil || j.state.Version != 1 || !validDrainState(j.state) || !connection.ValidJobIdentity(j.state.Generation) {
 		j.Close()
 		return nil, fmt.Errorf("invalid worker journal; reconciliation required")
 	}

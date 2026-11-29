@@ -1,4 +1,4 @@
-// Package worker implements the opt-in worker foundation, with no container execution.
+// Package worker implements the opt-in Linux Docker worker.
 package worker
 
 import "io"
@@ -11,6 +11,8 @@ type Options struct {
 	StatePath    string
 	DockerSocket string
 	Version      string
+	Drain        bool
+	Resume       bool
 	Check        bool
 	Log          io.Writer
 }

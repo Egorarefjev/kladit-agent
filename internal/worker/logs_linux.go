@@ -325,6 +325,9 @@ func (j *journal) nextLogRecord() (*record, error) {
 		if err != nil {
 			return nil, err
 		}
+		if r.Logs != nil && r.Logs.Blocked {
+			j.drainLogBlocked = true
+		}
 		if r.Runtime == nil || r.Runtime.ContainerID == "" || r.Runtime.Deadline == "" || (r.Logs != nil && (r.Logs.Done || r.Logs.Blocked)) {
 			continue
 		}

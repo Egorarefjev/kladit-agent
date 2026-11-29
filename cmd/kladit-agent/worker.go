@@ -18,11 +18,17 @@ func runWorker(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&options.TokenPath, "token-file", defaultTokenPath(), "Private machine token file")
 	flags.StringVar(&options.StatePath, "state", "/var/lib/kladit-worker", "Private durable state directory")
 	flags.StringVar(&options.DockerSocket, "docker-socket", "/run/docker.sock", "Local Docker socket")
+	flags.BoolVar(&options.Drain, "drain", false, "Persist drain mode; stop/reconcile and wait for acknowledgements")
+	flags.BoolVar(&options.Resume, "resume", false, "Explicitly resume after a completed drain")
 	flags.BoolVar(&options.Check, "check", false, "Read-only local prerequisites check; no backend request")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 2
+	}
+	if (options.Drain && options.Resume) || (options.Check && (options.Drain || options.Resume)) {
+		fmt.Fprintln(stderr, "Worker check/drain/resume modes are mutually exclusive")
 		return 2
 	}
 	if flags.NArg() != 0 {

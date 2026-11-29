@@ -21,6 +21,7 @@ type record struct {
 }
 
 type journalState struct {
+	Drain      string  `json:"drain,omitempty"`
 	Version    int     `json:"version"`
 	Generation string  `json:"generation"`
 	Current    *record `json:"current"`
