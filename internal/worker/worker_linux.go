@@ -68,7 +68,9 @@ func Run(ctx context.Context, options Options) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var pending <-chan syncResult
-	var readPending <-chan error
+	readPending := make(chan resultReadDone, 2)
+	readActive := map[string]bool{}
+	readConsumed := map[string]time.Time{}
 	var logPending <-chan logResult
 	var logCancel context.CancelFunc
 	nextLog := time.Time{}
@@ -108,7 +110,7 @@ func Run(ctx context.Context, options Options) error {
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
-			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability}, ExecuteAllowed: allowed, PreflightOK: false}
+			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability}, ExecuteAllowed: allowed, PreflightOK: false}
 			if r := j.state.Current; r != nil && !r.Acked {
 				report := r.Report
 				request.Report = &report
@@ -151,10 +153,13 @@ func Run(ctx context.Context, options Options) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-		case readErr := <-readPending:
-			readPending = nil
-			if readErr != nil {
-				fatal = readErr
+		case read := <-readPending:
+			delete(readActive, read.id)
+			if read.consumed {
+				readConsumed[read.id] = read.expires
+			}
+			if read.err != nil {
+				fatal = read.err
 				if err = j.noteStop("AGENT_REVOKED"); err != nil {
 					return err
 				}
@@ -221,14 +226,23 @@ func Run(ctx context.Context, options Options) error {
 				}
 				continue
 			}
-			if readPending == nil {
-				work := j.prepareResultReads(result.response.ReadRequests)
-				if len(work) > 0 {
-					finished := make(chan error, 1)
-					readPending = finished
-					calls.Add(1)
-					go func() { defer calls.Done(); finished <- runResultReads(ctx, client, options, j.root, work) }()
+			for id, expires := range readConsumed {
+				if !time.Now().Before(expires) {
+					delete(readConsumed, id)
 				}
+			}
+			for _, item := range j.prepareResultReads(result.response.ReadRequests) {
+				id := item.request.RequestID
+				if readActive[id] || !readConsumed[id].IsZero() || len(readActive) >= 2 {
+					continue
+				}
+				readActive[id] = true
+				calls.Add(1)
+				go func(item resultReadWork) {
+					defer calls.Done()
+					consumed, err := runResultRead(ctx, client, options, j.root, item)
+					readPending <- resultReadDone{item.request.RequestID, item.request.ExpiresAt, consumed, err}
+				}(item)
 			}
 			// Preparation may pull an image; an active execution only gets a bounded observation.
 			budget := 2 * time.Second

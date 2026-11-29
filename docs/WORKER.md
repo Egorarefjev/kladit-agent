@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8b
+# Opt-in worker — Jobs steps 3–8c
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
 Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 8a (#19) is merged at `f86c8db`. Step 8b starts from that agent dev.
+agent step 8b (#20) is merged at `8aeb133`. Step 8c starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -15,7 +15,8 @@ Feature PRs target dev; main is outside this stage's scope.
 | 6b | [agent #18](https://github.com/Egorarefjev/kladit-agent/pull/18) | Merged in dev, e433322 | Independent bounded durable stdout/stderr delivery; restart/retry and truncation; readiness remains false | 7 |
 | 7a/7b | [app #65](https://github.com/Egorarefjev/kladit/pull/65), [#66](https://github.com/Egorarefjev/kladit/pull/66) | Merged in dev, 132e396 | Owner-scoped result read control, streaming relay/Range, lifecycle guards | 8a |
 | 8a | [agent #19](https://github.com/Egorarefjev/kladit-agent/pull/19) | Merged in dev, f86c8db | Durable local output completion and ordered terminal reporting | 8b |
-| 8b | This PR | Pending review | Scoped, bounded output listing | 8c: file streaming/Range; then resource allowlists and drain |
+| 8b | [agent #20](https://github.com/Egorarefjev/kladit-agent/pull/20) | Merged in dev, 8aeb133 | Scoped, bounded output listing | 8c |
+| 8c | This PR | Pending review | Scoped binary streaming and Range resume | Resource allowlists; then drain/reconciliation |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -46,7 +47,7 @@ start permit. This PR supplies and tests Docker execution/reconciliation interna
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
 local result finalization in step 8a, and full activation/GUI after step 9 verification.
 A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. Download, resource allowlists and drain remain pending.
+local output completion. Resource allowlists and drain remain pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -200,7 +201,7 @@ Docker's existing local/non-blocking 10 MiB log configuration stays bounded. Log
 are best effort before capture: Docker can drop bytes under buffer pressure, or
 rotate before a first cursor exists, without exposing a loss counter. Those losses
 cannot be proved by this API; this is not a lossless audit log. Observed cursor
-losses are always marked. Local completion is described below; file streaming remains pending.
+losses are always marked. Local completion is described below; file streaming is described below.
 
 ## Local output completion (8a)
 
@@ -230,10 +231,10 @@ it is not an immutable snapshot or protection against a compromised host.
 
 ## Output listing (8b)
 
-Advertise `jobs.results.read.v1` only; file streaming capability remains absent.
+Advertise `jobs.results.read.v1` and `jobs.results.stream.v1` (8c).
 At most two scoped listing commands arrive in sync. The supervisor validates their
 attempt/job/spec/generation against current state or a durable tombstone and requires
-observed exit. One independent task enumerates and replies, without holding the
+observed exit. At most two independent tasks enumerate or stream and reply, without holding the
 journal or delaying compute observation. Old sync responses remain compatible.
 Local execute policy gates reads and is reloaded before enumeration and sending;
 owner-side disable does not erase access to retained results. Expired commands are
@@ -254,6 +255,33 @@ Resume rescans only the skipped prefix in native filesystem order with cancellat
 checks; a directory change rejects the cursor as RESULT_CHANGED. This is bounded
 memory pagination, not a sorted immutable snapshot; very large prefixes can exceed
 the enumeration budget. Listing/transfer failure does not alter the compute result.
+
+## Binary download and resume (8c)
+
+File commands use the same attempt/history bindings and anchored no-follow opens as
+listing. Only regular, single-link files with the requested metadata version qualify.
+Send scoped size/version metadata to obtain a separate upload token; then stream the
+selected bytes with exact Content-Length and octet-stream to the same API origin.
+Full, open-ended, closed and suffix ranges match the backend's safe-integer arithmetic;
+the backend rejects unsatisfiable ranges before granting upload. Empty files send
+Content-Length zero. No 100 MiB limit, full-file buffering, temp copy or content hashing.
+
+Control/metrics retain their ten-second HTTP timeout. Binary transfers reuse the same
+verified TLS/transport/no-proxy/no-redirect policy with a one-hour context budget.
+A one-second watchdog cancels on local policy denial, file metadata changes or thirty
+seconds without reader progress, including backpressure while awaiting the API ACK.
+Version checks also surround every descriptor read. Kernel filesystem reads/stat may
+still block; host writes are not snapshot-isolated and already sent bytes cannot be
+retracted. API/browser cancellation and machine/session revocation abort via the relay;
+local policy is checked again immediately before upload. Source files are retained.
+
+Two bounded read slots keep compute supervision and other reads independent. After
+receiving a grant, never replay that command's upload, including a lost response;
+retain its consumed request ID in memory until the original handshake expiry.
+Restart does not resume uploads: API requests/grants are ephemeral and single-use.
+Resume uses a new owner request with the same file version and a fresh Range. Read
+errors do not rewrite compute outcomes; only machine 401 triggers local revocation.
+A successful API upload ACK confirms relay completion, not durable browser storage.
 
 ## Code and verification
 

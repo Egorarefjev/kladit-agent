@@ -43,36 +43,45 @@ func (j *journal) prepareResultReads(requests []connection.ResultReadRequest) []
 	return work
 }
 
-func runResultReads(ctx context.Context, client *connection.Client, options Options, root *os.Root, work []resultReadWork) error {
-	for _, item := range work {
-		q := item.request
-		if !time.Now().Before(q.ExpiresAt) {
-			continue
-		}
-		task, cancel := context.WithDeadline(ctx, q.ExpiresAt)
-		reply := connection.ResultReadReply{Version: 1, WorkerGeneration: q.WorkerGeneration, AttemptID: q.AttemptID, SpecHash: q.SpecHash, RequestToken: q.RequestToken, Error: item.denied}
-		p, err := policy.LoadWorker(options.PolicyPath)
-		if err != nil || !p.ExecuteAllowed() {
-			reply.Error = "RESULT_READ_DENIED"
-		}
-		if reply.Error == "" {
-			readCtx, done := context.WithTimeout(task, 2*time.Second)
-			reply.Listing, reply.Error = readResultListing(readCtx, root, q)
-			done()
-		}
-		// Local execute policy also gates reads, including a change during enumeration.
-		p, err = policy.LoadWorker(options.PolicyPath)
-		if err != nil || !p.ExecuteAllowed() {
-			reply.Listing = nil
-			reply.Error = "RESULT_READ_DENIED"
-		}
-		err = client.SendResultListing(task, q.RequestID, reply)
-		cancel()
-		var rejected *connection.JobsError
-		if errors.As(err, &rejected) && rejected.Status == 401 {
-			return err
-		}
-		// Other failures are read-scoped. Pending requests are redelivered by sync until expiry.
+func runResultRead(ctx context.Context, client *connection.Client, options Options, root *os.Root, item resultReadWork) (bool, error) {
+	q := item.request
+	if !time.Now().Before(q.ExpiresAt) {
+		return false, nil
+	}
+	if q.Kind == "file" {
+		return streamResultFile(ctx, client, options, root, item)
+	}
+	task, cancel := context.WithDeadline(ctx, q.ExpiresAt)
+	defer cancel()
+	reply := resultReply(item)
+	if !resultReadAllowed(options) {
+		reply.Error = "RESULT_READ_DENIED"
+	}
+	if reply.Error == "" {
+		readCtx, done := context.WithTimeout(task, 2*time.Second)
+		reply.Listing, reply.Error = readResultListing(readCtx, root, q)
+		done()
+	}
+	if !resultReadAllowed(options) {
+		reply.Listing = nil
+		reply.Error = "RESULT_READ_DENIED"
+	}
+	_, err := client.SendResultReply(task, q.RequestID, reply)
+	return false, resultRevocation(err)
+}
+
+func resultReply(item resultReadWork) connection.ResultReadReply {
+	q := item.request
+	return connection.ResultReadReply{Version: 1, WorkerGeneration: q.WorkerGeneration, AttemptID: q.AttemptID, SpecHash: q.SpecHash, RequestToken: q.RequestToken, Error: item.denied}
+}
+func resultReadAllowed(options Options) bool {
+	p, err := policy.LoadWorker(options.PolicyPath)
+	return err == nil && p.ExecuteAllowed()
+}
+func resultRevocation(err error) error {
+	var rejected *connection.JobsError
+	if errors.As(err, &rejected) && rejected.Status == 401 {
+		return err
 	}
 	return nil
 }
@@ -83,39 +92,19 @@ func resultVersion(info os.FileInfo) string {
 }
 
 func readResultListing(ctx context.Context, root *os.Root, q connection.ResultReadRequest) (*connection.ResultListing, string) {
-	if !connection.ValidResultPath(q.Path) {
-		return nil, "INVALID_RESULT_PATH"
-	}
-	relative := filepath.Join("jobs", q.JobID, q.AttemptID, "output")
-	if err := privateOutput(root, relative); err != nil {
-		return nil, "RESULT_MISSING"
-	}
-	output, err := root.OpenRoot(relative)
-	if err != nil {
-		return nil, "RESULT_MISSING"
+	output, path, code := openResultOutput(root, q)
+	if code != "" {
+		return nil, code
 	}
 	defer output.Close()
-	// Reject every symlink component, even if its target remains inside this output.
-	path := "."
-	for _, part := range strings.Split(q.Path, "/") {
-		if part == "" {
-			continue
-		}
-		path = filepath.Join(path, part)
-		f, info, err := openResultEntry(output, path)
-		if err != nil {
-			return nil, resultReadError(err)
-		}
-		f.Close()
-		if !info.IsDir() {
-			return nil, "INVALID_RESULT_PATH"
-		}
-	}
 	dir, info, err := openResultEntry(output, path)
 	if err != nil {
 		return nil, resultReadError(err)
 	}
 	defer dir.Close()
+	if !info.IsDir() {
+		return nil, "INVALID_RESULT_PATH"
+	}
 	identity := sha256.Sum256([]byte(q.JobID + q.AttemptID + q.SpecHash + q.Path + resultVersion(info)))
 	var offset uint64
 	if q.Cursor != nil {
@@ -193,4 +182,41 @@ func resultReadError(err error) string {
 		return "RESULT_MISSING"
 	}
 	return "RESULT_READ_DENIED"
+}
+
+func openResultOutput(root *os.Root, q connection.ResultReadRequest) (*os.Root, string, string) {
+	if !connection.ValidResultPath(q.Path) {
+		return nil, "", "INVALID_RESULT_PATH"
+	}
+	relative := filepath.Join("jobs", q.JobID, q.AttemptID, "output")
+	if err := privateOutput(root, relative); err != nil {
+		return nil, "", "RESULT_MISSING"
+	}
+	output, err := root.OpenRoot(relative)
+	if err != nil {
+		return nil, "", "RESULT_MISSING"
+	}
+	// Reject every symlink component, even if its target remains inside this output.
+	path := "."
+	for _, part := range strings.Split(filepath.Dir(q.Path), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		path = filepath.Join(path, part)
+		f, info, err := openResultEntry(output, path)
+		if err != nil {
+			output.Close()
+			return nil, "", resultReadError(err)
+		}
+		f.Close()
+		if !info.IsDir() {
+			output.Close()
+			return nil, "", "INVALID_RESULT_PATH"
+		}
+	}
+	path = q.Path
+	if path == "" {
+		path = "."
+	}
+	return output, path, ""
 }
