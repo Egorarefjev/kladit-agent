@@ -309,7 +309,10 @@ func TestDockerNativeRunner(t *testing.T) {
 	if image == "" {
 		t.Skip("native Docker integration is run explicitly in CI")
 	}
-	j, options, a := runnerFixture(t, image, "/bin/sh", "-c", "printf 'out\\000\\377'; printf 'err\\342\\202\\254' >&2; echo done > /output/done")
+	j, options, a := runnerFixture(t, image, "/bin/sh", "-c", "cat /input/data >/output/dataset; if touch /input/forbidden 2>/dev/null; then exit 90; fi; printf 'out\\000\\377'; printf 'err\\342\\202\\254' >&2; echo done > /output/done")
+	source := datasetFixture(t)
+	assignInput(t, j, &a, "dataset")
+	allowInput(t, options, source)
 	defer j.Close()
 	options.DockerSocket = "/run/docker.sock"
 	d := newDocker(options.DockerSocket)
@@ -339,6 +342,13 @@ func TestDockerNativeRunner(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(options.StatePath, "jobs", a.JobID, a.AttemptID, "output", "done"))
 			if err != nil || string(data) != "done\n" {
 				t.Fatal("native output missing", err)
+			}
+			copied, readErr := os.ReadFile(filepath.Join(options.StatePath, "jobs", a.JobID, a.AttemptID, "output", "dataset"))
+			if readErr != nil || string(copied) != "dataset" {
+				t.Fatal("native input unavailable", readErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(source, "forbidden")); !os.IsNotExist(statErr) {
+				t.Fatal("input was writable")
 			}
 			verifyNativeLogs(t, d, j.state.Current)
 			acknowledge(t, j)

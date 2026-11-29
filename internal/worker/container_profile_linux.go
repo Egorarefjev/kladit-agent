@@ -40,7 +40,10 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	h.PidsLimit = 128
 	h.ShmSize = 16 << 20
 	h.Tmpfs = map[string]string{"/tmp": "rw,noexec,nosuid,nodev,size=67108864,mode=1777"}
-	h.Mounts = []mount{{Type: "bind", Source: output, Target: "/output", BindOptions: map[string]string{"Propagation": "rprivate"}}}
+	h.Mounts = []mount{{Type: "bind", Source: output, Target: "/output", BindOptions: bindOptions{Propagation: "rprivate"}}}
+	if r.Runtime.Input != nil {
+		h.Mounts = append(h.Mounts, mount{Type: "bind", Source: r.Runtime.Input.Source, Target: "/input", ReadOnly: true, BindOptions: bindOptions{Propagation: "rprivate", NonRecursive: true}})
+	}
 	if s.GPUUUID != nil {
 		h.DeviceRequests = []deviceRequest{{Driver: "nvidia", DeviceIDs: []string{*s.GPUUUID}, Capabilities: [][]string{{"gpu"}}}}
 	}
@@ -71,8 +74,13 @@ func matchesProfile(c *containerInfo, want containerConfig) bool {
 	if !slices.Contains(h.CapDrop, "ALL") || (!slices.Contains(h.SecurityOpt, "no-new-privileges") && !slices.Contains(h.SecurityOpt, "no-new-privileges:true")) {
 		return false
 	}
-	if len(h.Mounts) != 1 || h.Mounts[0].Type != "bind" || h.Mounts[0].Source != w.Mounts[0].Source || h.Mounts[0].Target != w.Mounts[0].Target || h.Mounts[0].ReadOnly != w.Mounts[0].ReadOnly {
+	if len(h.Mounts) != len(w.Mounts) {
 		return false
+	}
+	for i, m := range h.Mounts {
+		if m != w.Mounts[i] {
+			return false
+		}
 	}
 	if len(h.DeviceRequests) != len(w.DeviceRequests) {
 		return false

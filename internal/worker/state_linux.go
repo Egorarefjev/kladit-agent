@@ -112,6 +112,9 @@ func validRecord(r *record, generation string) bool {
 		return false
 	}
 
+	if !validInputSelection(r) {
+		return false
+	}
 	for _, reason := range []string{r.Runtime.DesiredStop, r.Runtime.StopReason} {
 		switch reason {
 		case "", "CANCEL_REQUESTED", "EXECUTION_DISABLED", "PREPARATION_TIMEOUT", "TIMEOUT", "AGENT_REVOKED", "CONTROL_REJECTED":

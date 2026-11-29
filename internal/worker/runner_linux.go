@@ -20,6 +20,7 @@ var imageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type execution struct {
+	Input           *inputSelection  `json:"input,omitempty"`
 	Completion      *completion      `json:"completion,omitempty"`
 	DesiredStop     string           `json:"desired_stop,omitempty"`
 	StopReason      string           `json:"stop_reason,omitempty"`
@@ -94,6 +95,11 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	}
 	p, policyErr := policy.LoadWorker(options.PolicyPath)
 	if policyErr != nil || !p.ExecuteAllowed() {
+		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+			return err
+		}
+	}
+	if run.Input != nil && p.Inputs[run.Input.ID] != run.Input.Source {
 		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
 			return err
 		}
@@ -174,6 +180,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	if err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
+	if err = j.selectInput(options, p, spec); err != nil {
+		return j.emit("failed", err.Error(), nil)
+	}
 	run.TimeoutSeconds = spec.TimeoutSeconds
 	if err = jobPreflight(ctx, options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
@@ -234,6 +243,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	}
 	if _, err = parseSpec(r.Assignment, p); err != nil {
 		return nil
+	}
+	if err = j.selectInput(options, p, spec); err != nil {
+		return j.emit("failed", err.Error(), nil)
 	}
 	if err = jobPreflight(ctx, options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)

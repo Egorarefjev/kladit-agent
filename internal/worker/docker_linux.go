@@ -132,7 +132,11 @@ type mount struct {
 	Source      string
 	Target      string
 	ReadOnly    bool
-	BindOptions map[string]string
+	BindOptions bindOptions
+}
+type bindOptions struct {
+	Propagation  string
+	NonRecursive bool `json:",omitempty"`
 }
 type deviceRequest struct {
 	Count        int
