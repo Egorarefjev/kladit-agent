@@ -53,11 +53,21 @@ func parseSpec(a connection.JobAssignment, p policy.Worker) (jobSpec, error) {
 	if !connection.ValidJobIdentity(s.ServerID) || !imageDigest.MatchString(s.Image) || len(s.Image) > 512 || len(s.Argv) == 0 || len(s.Argv) > 128 || s.Argv[0] == "" || s.CPUMillis < 10 || s.CPUMillis > p.Limits.CPUMillis || s.CPUMillis > 9007199254740991 || s.MemoryBytes < 6<<20 || s.MemoryBytes > p.Limits.MemoryBytes || s.MemoryBytes > 9007199254740991 || s.TimeoutSeconds == 0 || s.TimeoutSeconds > p.Limits.TimeoutSeconds || s.TimeoutSeconds > 86400 || (s.Network != "none" && s.Network != "bridge") {
 		return s, fmt.Errorf("JOB_LIMITS_DENIED")
 	}
-	if s.ResultDestination.ServerID != s.ServerID || s.ResultDestination.StorageID != "default" || s.DeleteSource || len(s.SecretRefs) != 0 {
+	if s.ResultDestination.ServerID != s.ServerID || s.ResultDestination.StorageID != "default" || s.DeleteSource {
 		return s, fmt.Errorf("LOCAL_RESOURCE_NOT_ALLOWED")
 	}
 	if s.InputID != nil && (!policy.ValidResourceID(*s.InputID) || p.Inputs[*s.InputID] == "") {
 		return s, fmt.Errorf("INPUT_NOT_ALLOWED")
+	}
+	if len(s.SecretRefs) > 32 {
+		return s, fmt.Errorf("SECRET_NOT_ALLOWED")
+	}
+	seenSecrets := map[string]bool{}
+	for _, id := range s.SecretRefs {
+		if !policy.ValidResourceID(id) || p.Secrets[id] == "" || seenSecrets[id] {
+			return s, fmt.Errorf("SECRET_NOT_ALLOWED")
+		}
+		seenSecrets[id] = true
 	}
 	if len(s.Env) > 32 || (s.GPUUUID == nil) != (s.MinVRAMBytes == nil) {
 		return s, fmt.Errorf("INVALID_JOB_SPEC")

@@ -11,7 +11,7 @@ import (
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
 )
 
-type inputSelection struct {
+type localResource struct {
 	ID     string `json:"id"`
 	Source string `json:"source"`
 	Device uint64 `json:"device"`
@@ -40,7 +40,7 @@ func inputContains(root, path string) bool {
 	return root == path || strings.HasPrefix(path, root+string(os.PathSeparator))
 }
 
-func inputSourceAllowed(source string, options Options) bool {
+func resourceSourceAllowed(source string, options Options) bool {
 	if !policy.ValidInputPath(source) {
 		return false
 	}
@@ -64,36 +64,19 @@ func (j *journal) selectInput(options Options, p policy.Worker, spec jobSpec) er
 		return nil
 	}
 	source := p.Inputs[*spec.InputID]
-	if !inputSourceAllowed(source, options) {
+	if !inputPolicyAllowed(localResource{ID: *spec.InputID, Source: source}, p) {
 		return fmt.Errorf("INPUT_NOT_ALLOWED")
 	}
-	root, err := os.OpenRoot("/")
-	if err != nil {
-		return fmt.Errorf("INPUT_UNAVAILABLE")
+	if !resourceSourceAllowed(source, options) {
+		return fmt.Errorf("INPUT_NOT_ALLOWED")
 	}
-	defer root.Close()
-	// Reject symlinks in every ancestor; os.Root confines all lookups to the host root.
-	current := ""
-	var expected os.FileInfo
-	for _, part := range strings.Split(strings.TrimPrefix(source, "/"), "/") {
-		current = filepath.Join(current, part)
-		info, err := root.Lstat(current)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("INPUT_UNAVAILABLE")
-		}
-		expected = info
-	}
-	dir, err := root.OpenFile(current, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	dir, info, err := openLocalResource(source, true)
 	if err != nil {
 		return fmt.Errorf("INPUT_UNAVAILABLE")
 	}
 	defer dir.Close()
-	info, err := dir.Stat()
-	if err != nil || !os.SameFile(expected, info) {
-		return fmt.Errorf("INPUT_UNAVAILABLE")
-	}
 	st := info.Sys().(*syscall.Stat_t)
-	selected := inputSelection{ID: *spec.InputID, Source: source, Device: uint64(st.Dev), Inode: st.Ino}
+	selected := localResource{ID: *spec.InputID, Source: source, Device: uint64(st.Dev), Inode: st.Ino}
 	if old := j.state.Current.Runtime.Input; old != nil {
 		if *old != selected {
 			return fmt.Errorf("INPUT_CHANGED")
@@ -102,4 +85,58 @@ func (j *journal) selectInput(options Options, p policy.Worker, spec jobSpec) er
 	}
 	j.state.Current.Runtime.Input = &selected
 	return nil // The existing journal save persists this before Docker create.
+}
+
+func openLocalResource(source string, directory bool) (*os.File, os.FileInfo, error) {
+	root, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { root.Close() }()
+	// Walk pinned directories one component at a time; never re-resolve a checked prefix.
+	for _, part := range strings.Split(strings.TrimPrefix(filepath.Dir(source), "/"), "/") {
+		if part == "" {
+			continue
+		}
+		file, info, err := openResultEntry(root, part)
+		if err != nil {
+			return nil, nil, err
+		}
+		file.Close()
+		if !info.IsDir() {
+			return nil, nil, fmt.Errorf("unsafe local resource parent")
+		}
+		next, err := root.OpenRoot(part)
+		if err != nil {
+			return nil, nil, err
+		}
+		pinned, err := next.Stat(".")
+		if err != nil || !os.SameFile(info, pinned) {
+			next.Close()
+			return nil, nil, fmt.Errorf("local resource parent changed")
+		}
+		root.Close()
+		root = next
+	}
+	file, info, err := openResultEntry(root, filepath.Base(source))
+	if err != nil {
+		return nil, nil, err
+	}
+	if directory != info.IsDir() {
+		file.Close()
+		return nil, nil, fmt.Errorf("unsupported local resource type")
+	}
+	return file, info, nil
+}
+
+func inputPolicyAllowed(input localResource, p policy.Worker) bool {
+	if p.Inputs[input.ID] != input.Source {
+		return false
+	}
+	for _, secret := range p.Secrets {
+		if inputContains(input.Source, secret) {
+			return false
+		}
+	}
+	return true
 }

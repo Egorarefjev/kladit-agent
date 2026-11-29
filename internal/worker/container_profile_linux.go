@@ -44,6 +44,9 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	if r.Runtime.Input != nil {
 		h.Mounts = append(h.Mounts, mount{Type: "bind", Source: r.Runtime.Input.Source, Target: "/input", ReadOnly: true, BindOptions: bindOptions{Propagation: "rprivate", NonRecursive: true}})
 	}
+	for _, secret := range r.Runtime.Secrets {
+		h.Mounts = append(h.Mounts, mount{Type: "bind", Source: secret.Source, Target: "/run/secrets/" + secret.ID, ReadOnly: true, BindOptions: bindOptions{Propagation: "rprivate", NonRecursive: true}})
+	}
 	if s.GPUUUID != nil {
 		h.DeviceRequests = []deviceRequest{{Driver: "nvidia", DeviceIDs: []string{*s.GPUUUID}, Capabilities: [][]string{{"gpu"}}}}
 	}

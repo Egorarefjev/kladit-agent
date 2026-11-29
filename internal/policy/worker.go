@@ -12,6 +12,7 @@ import (
 
 // Worker is a separate local opt-in profile. The metrics policy is unchanged.
 type Worker struct {
+	Secrets            map[string]string `json:"secrets,omitempty"`
 	Inputs             map[string]string `json:"inputs,omitempty"`
 	GPUs               []string          `json:"gpus,omitempty"`
 	GPUIdleMemoryBytes uint64            `json:"gpu_idle_memory_bytes,omitempty"`
@@ -49,7 +50,7 @@ func parseWorker(data []byte) (Worker, error) {
 		return Worker{}, fmt.Errorf("invalid worker policy")
 	}
 	for key := range fields {
-		if key != "inputs" && key != "gpus" && key != "gpu_idle_memory_bytes" && key != "version" && key != "capabilities" && key != "limits" && key != "min_free_disk_bytes" && key != "min_free_memory_bytes" {
+		if key != "inputs" && key != "secrets" && key != "gpus" && key != "gpu_idle_memory_bytes" && key != "version" && key != "capabilities" && key != "limits" && key != "min_free_disk_bytes" && key != "min_free_memory_bytes" {
 			return Worker{}, fmt.Errorf("unknown worker policy field")
 		}
 	}
@@ -71,21 +72,25 @@ func parseWorker(data []byte) (Worker, error) {
 			return Worker{}, fmt.Errorf("unknown worker limit")
 		}
 	}
-	if raw, ok := fields["inputs"]; ok {
-		if _, err := object(raw); err != nil {
-			return Worker{}, fmt.Errorf("invalid input policy")
+	for _, name := range []string{"inputs", "secrets"} {
+		if raw, ok := fields[name]; ok {
+			if _, err := object(raw); err != nil {
+				return Worker{}, fmt.Errorf("invalid local resource policy")
+			}
 		}
 	}
 	var p Worker
 	if json.Unmarshal(data, &p) != nil || p.Version != 1 || p.Limits.CPUMillis == 0 || p.Limits.CPUMillis > 9007199254740991 || p.Limits.MemoryBytes == 0 || p.Limits.MemoryBytes > 9007199254740991 || p.Limits.TimeoutSeconds == 0 || p.Limits.TimeoutSeconds > 86400 || p.MinFreeDiskBytes == 0 || p.MinFreeDiskBytes > 9007199254740991 || p.MinFreeMemoryBytes == 0 || p.MinFreeMemoryBytes > 9007199254740991 {
 		return Worker{}, fmt.Errorf("invalid worker policy or limits")
 	}
-	if len(p.Inputs) > 32 {
-		return Worker{}, fmt.Errorf("too many input profiles")
-	}
-	for id, path := range p.Inputs {
-		if !ValidResourceID(id) || !ValidInputPath(path) {
-			return Worker{}, fmt.Errorf("invalid input profile")
+	for _, profiles := range []map[string]string{p.Inputs, p.Secrets} {
+		if len(profiles) > 32 {
+			return Worker{}, fmt.Errorf("too many local resource profiles")
+		}
+		for id, path := range profiles {
+			if !ValidResourceID(id) || !ValidInputPath(path) {
+				return Worker{}, fmt.Errorf("invalid local resource profile")
+			}
 		}
 	}
 	if len(p.GPUs) > 16 || p.GPUIdleMemoryBytes > 1073741824 {

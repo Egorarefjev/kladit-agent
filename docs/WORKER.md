@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8d
+# Opt-in worker — Jobs steps 3–8e
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
 Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 8c (#21) is merged at `50121be`. Step 8d starts from that agent dev.
+agent step 8d (#22) is merged at `82c42db`. Step 8e starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -17,7 +17,8 @@ Feature PRs target dev; main is outside this stage's scope.
 | 8a | [agent #19](https://github.com/Egorarefjev/kladit-agent/pull/19) | Merged in dev, f86c8db | Durable local output completion and ordered terminal reporting | 8b |
 | 8b | [agent #20](https://github.com/Egorarefjev/kladit-agent/pull/20) | Merged in dev, 8aeb133 | Scoped, bounded output listing | 8c |
 | 8c | [agent #21](https://github.com/Egorarefjev/kladit-agent/pull/21) | Merged in dev, 50121be | Scoped binary streaming and Range resume | 8d |
-| 8d | This PR | Pending review | Local input allowlist and pinned read-only dataset mount | Secret allowlist; then drain/reconciliation |
+| 8d | [agent #22](https://github.com/Egorarefjev/kladit-agent/pull/22) | Merged in dev, 82c42db | Local input allowlist and pinned read-only dataset mount | 8e |
+| 8e | This PR | Pending review | Local secret file allowlist and pinned read-only mounts | Drain/reconciliation |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -48,7 +49,7 @@ start permit. This PR supplies and tests Docker execution/reconciliation interna
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
 local result finalization in step 8a, and full activation/GUI after step 9 verification.
 A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. Secret allowlist and drain remain pending.
+local output completion. Drain/reconciliation remains pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -87,7 +88,7 @@ start. VRAM is a suitability check, not a quota. This cannot prevent another hos
 process taking the GPU after preflight; dedicate the worker. NVIDIA driver/runtime
 behavior still requires a real GPU integration host.
 
-Output storage remains the default local profile. Step 8d supports allowlisted input IDs; secret refs, other
+Output storage remains the default local profile. Steps 8d/8e support allowlisted input IDs and secret refs; other
 storage IDs and remote/delete-source destinations fail explicitly; they are never
 silently ignored or translated into arbitrary host paths. Remaining local resource
 and lifecycle gates must be completed before exposing their UI. Public digest-pinned
@@ -312,7 +313,40 @@ This avoids relying on kernel-dependent recursive read-only behavior. Owners mus
 keep dataset paths and content immutable through preparation and execution; checks
 are not a filesystem snapshot or protection against an adversarial host/root daemon.
 Only directories intentionally classified as task data belong in this allowlist.
-Secrets and other storage IDs remain explicitly unsupported in this PR.
+Other storage IDs remain explicitly unsupported; secret files are described below.
+
+## Local secret files (8e)
+
+Optional policy `secrets` maps at most 32 IDs to absolute normalized file paths, e.g.
+`"secrets": {"api-key": "/srv/kladit-secrets/api-key"}`. Omitted/empty mapping grants
+nothing; null/duplicate/invalid profiles fail closed under the existing 64 KiB policy
+bound. Jobs carry only unique secret_refs IDs (at most 32). No secret value is fetched
+from the API or read, copied or content-hashed by the agent. Prepare task-specific
+files owned by kladit-worker with mode 0400 or 0600 in a trusted directory accessible
+to that user. Symlinks, hardlinks, devices, FIFOs, directories, other owners and public
+permissions are refused. No installer consent or systemd restriction is broadened.
+
+Inputs and secrets reuse pinned-component no-follow opens and the same protected-path
+checks: system credentials/runtime, .ssh and worker state/config/token/policy paths
+cannot be selected. Dataset roots containing any allowlisted secret source are denied,
+including when that secret was not requested. Adding such an overlap to an active
+input's policy triggers local stop. Only files intentionally classified as task secrets
+belong here; arbitrary copied credentials cannot be classified from metadata alone.
+
+Before create/start, pin each sorted ID/path/device/inode plus its metadata version
+(mode/link count/size/mtime/ctime), never a digest of contents, in the existing private
+journal. Restart/lost replies preserve bindings and rejected malformed-spec reports.
+Remapping, replacement or in-place rotation before start fails instead of rebinding.
+Removal/remapping of a selected secret in policy triggers local stop without waiting
+for report ACK/API availability. Rotate only after the attempt is drained; the owner
+must keep sources immutable during execution. This is not a snapshot or protection
+against host/root-daemon compromise, and does not retract bytes already read by a job.
+
+Docker gets only the requested files at `/run/secrets/<id>:ro`, rprivate/nonrecursive.
+Profile reconciliation validates every mount against persisted bindings. Values never
+enter generated env/argv, reports or the journal. Workloads themselves can print or
+copy secrets into output; there is no promise of automatic log/result redaction or
+secure erasure. Source files are retained. Nondefault storage and drain stay pending.
 
 ## Code and verification
 

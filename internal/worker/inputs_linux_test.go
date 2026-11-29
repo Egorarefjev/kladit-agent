@@ -118,7 +118,7 @@ func TestInputSelectionPinsIdentityAndRejectsUnsafeSources(t *testing.T) {
 		t.Fatal("replacement inode adopted")
 	}
 	for _, path := range []string{"/etc/ssh", "/run/credentials", "/", options.StatePath, filepath.Dir(options.StatePath), "/tmp/data"} {
-		if inputSourceAllowed(path, options) {
+		if resourceSourceAllowed(path, options) {
 			t.Fatal("protected source permitted")
 		}
 	}

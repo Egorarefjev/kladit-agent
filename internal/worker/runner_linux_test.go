@@ -309,10 +309,12 @@ func TestDockerNativeRunner(t *testing.T) {
 	if image == "" {
 		t.Skip("native Docker integration is run explicitly in CI")
 	}
-	j, options, a := runnerFixture(t, image, "/bin/sh", "-c", "cat /input/data >/output/dataset; if touch /input/forbidden 2>/dev/null; then exit 90; fi; printf 'out\\000\\377'; printf 'err\\342\\202\\254' >&2; echo done > /output/done")
+	j, options, a := runnerFixture(t, image, "/bin/sh", "-c", "cat /run/secrets/api-key >/dev/null || exit 91; if (printf nope >/run/secrets/api-key) 2>/dev/null; then exit 92; fi; cat /input/data >/output/dataset; if touch /input/forbidden 2>/dev/null; then exit 90; fi; printf 'out\\000\\377'; printf 'err\\342\\202\\254' >&2; echo done > /output/done")
 	source := datasetFixture(t)
 	assignInput(t, j, &a, "dataset")
 	allowInput(t, options, source)
+	assignSecretRefs(t, j, &a, "api-key")
+	allowSecret(t, options)
 	defer j.Close()
 	options.DockerSocket = "/run/docker.sock"
 	d := newDocker(options.DockerSocket)

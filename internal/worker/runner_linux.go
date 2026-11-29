@@ -20,7 +20,8 @@ var imageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type execution struct {
-	Input           *inputSelection  `json:"input,omitempty"`
+	Secrets         []secretBinding  `json:"secrets,omitempty"`
+	Input           *localResource   `json:"input,omitempty"`
 	Completion      *completion      `json:"completion,omitempty"`
 	DesiredStop     string           `json:"desired_stop,omitempty"`
 	StopReason      string           `json:"stop_reason,omitempty"`
@@ -99,9 +100,16 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			return err
 		}
 	}
-	if run.Input != nil && p.Inputs[run.Input.ID] != run.Input.Source {
+	if run.Input != nil && !inputPolicyAllowed(*run.Input, p) {
 		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
 			return err
+		}
+	}
+	for _, secret := range run.Secrets {
+		if p.Secrets[secret.ID] != secret.Source {
+			if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+				return err
+			}
 		}
 	}
 	c, err := d.inspect(ctx, containerName(r))
@@ -183,6 +191,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	if err = j.selectInput(options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
+	if err = j.selectSecrets(options, p, spec); err != nil {
+		return j.emit("failed", err.Error(), nil)
+	}
 	run.TimeoutSeconds = spec.TimeoutSeconds
 	if err = jobPreflight(ctx, options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
@@ -245,6 +256,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		return nil
 	}
 	if err = j.selectInput(options, p, spec); err != nil {
+		return j.emit("failed", err.Error(), nil)
+	}
+	if err = j.selectSecrets(options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
 	if err = jobPreflight(ctx, options, p, spec); err != nil {
