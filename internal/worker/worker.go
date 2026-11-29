@@ -11,6 +11,7 @@ type Options struct {
 	StatePath    string
 	DockerSocket string
 	Version      string
+	Maintenance  bool
 	Drain        bool
 	Resume       bool
 	Check        bool

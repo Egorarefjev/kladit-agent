@@ -151,7 +151,7 @@ func printHelp(out io.Writer) {
 
 Usage:
   kladit-agent enroll --url HTTPS_URL --directory PATH < enrollment-token
-  kladit-agent worker [--policy PATH] [--config PATH] [--token-file PATH] [--state PATH] [--docker-socket PATH] [--check | --drain | --resume]
+  kladit-agent worker [--policy PATH] [--config PATH] [--token-file PATH] [--state PATH] [--docker-socket PATH] [--check | --drain | --resume | --maintenance-check]
   kladit-agent version
   kladit-agent metrics [--policy PATH]
   kladit-agent policy-check [--policy PATH]

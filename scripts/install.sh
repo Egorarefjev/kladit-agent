@@ -47,6 +47,7 @@ systemd_version=$(systemctl --version | head -n 1 | cut -d ' ' -f 2)
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 [ -f "$root/bin/kladit-agent" ] || fail 'Missing bin/kladit-agent; build the Linux binary first.'
 [ -f "$root/scripts/uninstall.sh" ] || fail 'Missing scripts/uninstall.sh.'
+[ -f "$root/scripts/worker-maintenance.sh" ] || fail 'Missing worker maintenance helper.'
 for name in kladit-agent.service kladit-agent.timer; do
     [ -f "$root/packaging/systemd/$name" ] || fail "Missing unit: $name"
     [ ! -e "/etc/systemd/system/$name" ] && [ ! -L "/etc/systemd/system/$name" ] || fail "Already installed: $name"
@@ -74,6 +75,7 @@ fi
 install -d -o root -g root -m 0755 /etc/kladit-agent /usr/local/lib/kladit-agent
 install -o root -g root -m 0755 "$root/bin/kladit-agent" /usr/local/lib/kladit-agent/kladit-agent
 install -o root -g root -m 0755 "$root/scripts/uninstall.sh" /usr/local/lib/kladit-agent/uninstall.sh
+install -o root -g root -m 0755 "$root/scripts/worker-maintenance.sh" /usr/local/lib/kladit-agent/worker-maintenance.sh
 printf '%s\n' '{"version":1,"capabilities":{"metrics.read":true}}' > /etc/kladit-agent/policy.json
 chmod 0644 /etc/kladit-agent/policy.json
 for name in kladit-agent.service kladit-agent.timer; do

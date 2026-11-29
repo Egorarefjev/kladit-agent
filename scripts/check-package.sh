@@ -22,6 +22,7 @@ for arch in amd64 arm64; do
     test -f "$stage/$arch/packaging/systemd/connection.conf"
     test -f "$stage/$arch/scripts/update.sh"
     test -f "$stage/$arch/scripts/worker-install.sh"
+    test -f "$stage/$arch/scripts/worker-maintenance.sh"
     test -f "$stage/$arch/packaging/systemd/kladit-worker.service"
 done
 test "$("$stage/amd64/bin/kladit-agent" version)" = "kladit-agent $2"

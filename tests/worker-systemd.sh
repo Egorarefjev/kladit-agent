@@ -52,16 +52,46 @@ if worker_remove_result=$(sh /usr/local/lib/kladit-agent/uninstall.sh --confirm 
 printf '%s\n' "$worker_remove_result" | grep -q 'Worker profile installed'
 systemctl is-active --quiet kladit-agent.timer
 test "$before" = "$(sha256sum /etc/kladit-agent/policy.json /etc/kladit-agent/token)"
-systemctl disable --now kladit-worker.service
-# Ownership evidence for cleanup on this disposable CI host, never a user machine.
-python3 - "$generation" <<'PY'
+# Drain using the real unit/credential sandbox. Local permissions remain intact.
+cat > /etc/systemd/system/kladit-worker.service.d/drain.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/lib/kladit-agent/kladit-agent worker --token-file /run/kladit-worker/token --drain
+UNIT
+systemctl daemon-reload
+systemctl restart kladit-worker.service
+attempt=0
+while systemctl is-active --quiet kladit-worker.service && [ "$attempt" -lt 100 ]; do sleep 0.1; attempt=$((attempt + 1)); done
+[ "$(systemctl show kladit-worker.service -p ExecMainStatus --value)" = 0 ]
+! systemctl is-active --quiet kladit-worker.service
+state_before=$(sha256sum /var/lib/kladit-worker/state.json)
+install -o kladit-worker -g kladit-worker -m 0600 /dev/null /var/lib/kladit-worker/retained-result
+# Exercise a real version transition while the worker remains drained.
+install -m 0755 "$fixture/old-worker" /usr/local/lib/kladit-agent/kladit-agent
+sh "$bundle/scripts/update.sh"
+cmp "$bundle/scripts/uninstall.sh" /usr/local/lib/kladit-agent/uninstall.sh
+cmp "$bundle/scripts/worker-maintenance.sh" /usr/local/lib/kladit-agent/worker-maintenance.sh
+test "$state_before" = "$(sha256sum /var/lib/kladit-worker/state.json)"
+systemctl is-active --quiet kladit-agent.timer
+sh /usr/local/lib/kladit-agent/uninstall.sh --confirm --purge
+test -f /var/lib/kladit-worker/state.json
+test -f /var/lib/kladit-worker/retained-result
+test -f /etc/kladit-agent/worker-policy.json
+getent passwd kladit-worker >/dev/null
+test ! -e /usr/local/lib/kladit-agent
+test ! -e /etc/systemd/system/kladit-worker.service
+# Ownership evidence permits cleanup only on this disposable CI host.
+python3 - "$generation" <<'VERIFY_WORKER_STATE'
 import json,sys
 from pathlib import Path
 state=json.loads(Path('/var/lib/kladit-worker/state.json').read_text())
-assert state['generation']==sys.argv[1] and state['current'] is None
-PY
-rm -f /etc/systemd/system/kladit-worker.service /etc/systemd/system/kladit-worker.service.d/ci.conf /etc/kladit-agent/worker-policy.json
+assert state['generation']==sys.argv[1] and state['current'] is None and state['drain']=='complete'
+VERIFY_WORKER_STATE
+rm -f /etc/systemd/system/kladit-worker.service.d/ci.conf /etc/systemd/system/kladit-worker.service.d/drain.conf /etc/kladit-agent/worker-policy.json
 rmdir /etc/systemd/system/kladit-worker.service.d
+rmdir /etc/kladit-agent
 rm -rf /var/lib/kladit-worker
 userdel kladit-worker
 systemctl daemon-reload
+# Restore metrics for the existing update matrix, preserving its custom override.
+sh "$bundle/scripts/install.sh" --allow-metrics --config "$fixture/connection.json" --token-file "$fixture/token"
