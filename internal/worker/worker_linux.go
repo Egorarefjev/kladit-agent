@@ -22,10 +22,13 @@ type syncResult struct {
 // Run owns all journal mutations. One bounded outgoing sync runs independently so
 // a blocked API request cannot delay the local timeout/stop observer.
 func Run(ctx context.Context, options Options) error {
-	if (options.Drain && options.Resume) || (options.Check && (options.Drain || options.Resume)) {
-		return fmt.Errorf("worker check/drain/resume modes are mutually exclusive")
+	if (options.Drain && options.Resume) || (options.Check && (options.Drain || options.Resume)) || (options.Maintenance && (options.Check || options.Drain || options.Resume)) {
+		return fmt.Errorf("worker modes are mutually exclusive")
 	}
 
+	if options.Maintenance {
+		return checkMaintenance(options.StatePath)
+	}
 	p, policyErr := policy.LoadWorker(options.PolicyPath)
 	if policyErr != nil || !p.ExecuteAllowed() {
 		if _, err := os.Lstat(filepath.Join(options.StatePath, "state.json")); err != nil || options.Check {

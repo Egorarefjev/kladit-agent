@@ -80,21 +80,25 @@ func openJournal(path string) (*journal, error) {
 	return j, nil
 }
 
-func privateFile(f *os.File) error {
+func privateFile(f *os.File) error { return privateFileOwned(f, uint32(os.Geteuid())) }
+func privateFileOwned(f *os.File, uid uint32) error {
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Uid != uid {
 		return fmt.Errorf("worker journal file must be private")
 	}
 	return nil
 }
 
 func (j *journal) read(name string, value any) error {
+	return j.readOwned(name, value, uint32(os.Geteuid()))
+}
+func (j *journal) readOwned(name string, value any, uid uint32) error {
 	f, err := j.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err = privateFile(f); err != nil {
+	if err = privateFileOwned(f, uid); err != nil {
 		return err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 65537))

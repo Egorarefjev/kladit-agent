@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8f
+# Opt-in worker — Jobs steps 3–8g
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
 Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 8e (#23) is merged at `fb114a1`. Step 8f starts from that agent dev.
+agent step 8f (#24) is merged at `746fd24`. Step 8g starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -19,7 +19,8 @@ Feature PRs target dev; main is outside this stage's scope.
 | 8c | [agent #21](https://github.com/Egorarefjev/kladit-agent/pull/21) | Merged in dev, 50121be | Scoped binary streaming and Range resume | 8d |
 | 8d | [agent #22](https://github.com/Egorarefjev/kladit-agent/pull/22) | Merged in dev, 82c42db | Local input allowlist and pinned read-only dataset mount | 8e |
 | 8e | [agent #23](https://github.com/Egorarefjev/kladit-agent/pull/23) | Merged in dev, fb114a1 | Local secret file allowlist and pinned read-only mounts | 8f |
-| 8f | This PR | Pending review | Durable CLI drain/resume and idle acknowledgement | Maintenance integration: update/uninstall/re-enrollment guards |
+| 8f | [agent #24](https://github.com/Egorarefjev/kladit-agent/pull/24) | Merged in dev, 746fd24 | Durable CLI drain/resume and idle acknowledgement | 8g |
+| 8g | This PR | Pending review | Worker update/uninstall under a retained journal lease | Backend re-enrollment/maintenance recovery; then step 9 UI/integration |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -50,7 +51,7 @@ start permit. This PR supplies and tests Docker execution/reconciliation interna
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
 local result finalization in step 8a, and full activation/GUI after step 9 verification.
 A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. CLI drain is available (8f); maintenance integration/re-enrollment reconciliation remains pending.
+local output completion. CLI drain and guarded local maintenance are available (8f/8g); backend re-enrollment reconciliation remains pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -140,7 +141,7 @@ restarts and redelivery. Step 3 terminal journal records are still readable. Fil
 use an os.Root anchor, no-follow/private regular checks, exclusive retained flock,
 file fsync, atomic rename and directory fsync. Missing/corrupt state never invents
 a new generation. History is bounded to 1024 tombstones; no automatic state wipe.
-Update/uninstall still refuses a worker profile; CLI drain (8f) does not bypass these guards.
+Update/uninstall require completed drain and a retained maintenance lease (8g).
 
 ## Cancellation and runtime timeout (6a)
 
@@ -347,7 +348,7 @@ Docker gets only the requested files at `/run/secrets/<id>:ro`, rprivate/nonrecu
 Profile reconciliation validates every mount against persisted bindings. Values never
 enter generated env/argv, reports or the journal. Workloads themselves can print or
 copy secrets into output; there is no promise of automatic log/result redaction or
-secure erasure. Source files are retained. Nondefault storage and maintenance integration stay pending.
+secure erasure. Source files are retained. Nondefault storage and backend re-enrollment reconciliation stay pending.
 
 ## Durable CLI drain and resume (8f)
 
@@ -388,8 +389,39 @@ and backend idle". Restarting the supervisor itself does not kill compute; the d
 supervisor performs controlled stop. For resume, change only --drain to --resume in
 the override and start the unit. --check cannot be combined with either mode. No
 state-file editing, source deletion, token/generation replacement or force recovery.
-This PR provides the local drain protocol, not permission to update/uninstall: shared
-binary scripts and backend maintenance/generation guards remain for the next step.
+Shared-binary scripts use the guarded maintenance protocol below; backend generation
+replacement and interrupted host-operation reconciliation remain a separate step.
+
+## Guarded update and removal (8g)
+
+Root update/uninstall scripts share the binary-directory flock (FD 9), then acquire
+journal .lock on FD 8. The inherited descriptor is checked by the new binary's internal
+`worker --maintenance-check`: root only, expected static kladit-worker UID, private
+0700 state directory, single-link 0600 files, matching lock inode, strict bounded
+journal and completed durable drain with no current attempt. No credentials/network,
+state creation/write or generation reset. The caller retains the same open description
+through replacement/removal; the checker never unlocks it, fencing concurrent resume.
+
+Managed worker units must be inactive/failed and retain the default User/StateDirectory
+and ExecStart (optionally --drain/--resume). Custom state paths/commands, unsafe units,
+partial/missing/corrupt journals and incomplete drain fail before metrics are stopped.
+Retained state without a unit still requires the lease/check. This supports the installed
+managed profile, not arbitrary independently launched workers or adversarial root hosts.
+
+Run the downloaded bundle's update.sh after drain. It uses its new checker to validate
+older installed worker binaries, replaces the binary and managed lifecycle helpers,
+rolls those helpers back with the binary on a caught failure, and preserves metrics
+policy/token/units/overrides/timer state. It never resumes the worker automatically.
+Sources/results and generation remain unchanged. SIGKILL/power loss can interrupt
+maintenance; this is not an atomic multi-file transaction or backend recovery protocol.
+
+The refreshed installed uninstall.sh requires --confirm; with a worker it also requires
+the completed-drain lease. It disables/removes the worker unit, shared binary/helpers
+and machine token. Even --purge retains worker journal/results, worker policy, custom
+overrides and the static UID; it never deletes input/secret/storage roots. Reinstalling
+or reassociating that retained worker is blocked pending explicit generation/ownership
+reconciliation. Do not erase its state/account to bypass the installer. Old installed
+uninstallers remain conservative; use the new bundle updater to refresh them first.
 
 ## Code and verification
 

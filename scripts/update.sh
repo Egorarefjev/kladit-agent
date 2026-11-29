@@ -1,5 +1,5 @@
 #!/bin/sh
-# Explicit binary-only update; policy, credentials, units and overrides stay owned by the installation.
+# Explicit binary/lifecycle-helper update; policy, credentials, units and overrides are preserved.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -11,7 +11,6 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 for command in systemctl install mktemp flock stat; do
     command -v "$command" >/dev/null || fail "Missing command: $command"
 done
-[ ! -e /etc/systemd/system/kladit-worker.service ] && [ ! -L /etc/systemd/system/kladit-worker.service ] || fail 'Worker profile installed; update requires drain/reconciliation support from a later worker release.'
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 directory=/usr/local/lib/kladit-agent
 binary=$directory/kladit-agent
@@ -24,6 +23,9 @@ done
 [ -x "$root/bin/kladit-agent" ] || fail 'Missing replacement binary.'
 exec 9<"$directory"
 flock -n 9 || { echo 'Agent update already running.' >&2; exit 70; }
+[ -f "$root/scripts/worker-maintenance.sh" ] && [ -f "$root/scripts/uninstall.sh" ] || fail 'Missing lifecycle helpers.'
+. "$root/scripts/worker-maintenance.sh"
+worker_maintenance_check "$root/bin/kladit-agent"
 current=$("$binary" version | cut -d ' ' -f 2)
 target=$("$root/bin/kladit-agent" version | cut -d ' ' -f 2)
 # Only published stable versions may be compared; never guess or silently downgrade.
@@ -48,6 +50,9 @@ cleanup() {
     trap - EXIT HUP INT TERM
     if [ "$committed" = false ] && [ "$swapped" = true ]; then
         mv -f "$stage/previous" "$binary"
+        for helper in uninstall.sh worker-maintenance.sh; do
+            if [ -f "$stage/$helper.previous" ]; then cp -p "$stage/$helper.previous" "$directory/$helper"; else rm -f "$directory/$helper"; fi
+        done
         systemctl start kladit-agent.service >/dev/null 2>&1 || true
     fi
     if [ "$stopped" = true ] && [ "$timer_active" = true ]; then
@@ -59,6 +64,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cp -p "$binary" "$stage/previous"
+for helper in uninstall.sh worker-maintenance.sh; do
+    if [ -e "$directory/$helper" ] || [ -L "$directory/$helper" ]; then
+        [ -f "$directory/$helper" ] && [ ! -L "$directory/$helper" ] && [ "$(stat -c %u "$directory/$helper")" -eq 0 ] || fail 'Unsafe installed lifecycle helper.'
+        cp -p "$directory/$helper" "$stage/$helper.previous"
+    fi
+done
 install -o root -g root -m 0755 "$root/bin/kladit-agent" "$stage/replacement"
 stopped=true
 systemctl stop kladit-agent.timer kladit-agent.service
@@ -76,5 +87,7 @@ if ! systemctl start kladit-agent.service; then
         fail 'Agent update failed locally; restoring the previous binary.'
     fi
 fi
+install -o root -g root -m 0755 "$root/scripts/uninstall.sh" "$directory/uninstall.sh"
+install -o root -g root -m 0755 "$root/scripts/worker-maintenance.sh" "$directory/worker-maintenance.sh"
 committed=true
 printf '%s\n' "Kladit Agent updated from $current to $target."
