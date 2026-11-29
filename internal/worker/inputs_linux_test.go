@@ -150,11 +150,14 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := j.tick(context.Background(), d, options, &a, true); err != nil {
-		t.Fatal(err)
+	// One tick starts the adopted created container; the next inspects its start.
+	for i := 0; i < 2; i++ {
+		if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if j.state.Current.Report.Event.State != "running" {
-		t.Fatal("lost create did not recover")
+		t.Fatal("lost create did not recover", j.state.Current.Report.Event.State, j.state.Current.Report.Event.Reason)
 	}
 	engine.mu.Lock()
 	starts := engine.starts
