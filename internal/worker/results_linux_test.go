@@ -170,7 +170,7 @@ func TestResultReadsBindHistoryRecheckPolicyAndScopeRejections(t *testing.T) {
 	defer client.Close()
 	for _, code := range []int{200, 403, 409, 401} {
 		status = code
-		err := runResultReads(context.Background(), client, options, j.root, work)
+		_, err := runResultRead(context.Background(), client, options, j.root, work[0])
 		if (err != nil) != (code == 401) {
 			t.Fatal("read rejection affected compute or revocation ignored", code, err)
 		}
@@ -180,7 +180,7 @@ func TestResultReadsBindHistoryRecheckPolicyAndScopeRejections(t *testing.T) {
 	if err := os.WriteFile(options.PolicyPath, []byte(`{"version":99}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runResultReads(context.Background(), client, options, j.root, work); err != nil {
+	if _, err := runResultRead(context.Background(), client, options, j.root, work[0]); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 5 {
