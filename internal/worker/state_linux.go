@@ -112,7 +112,7 @@ func validRecord(r *record, generation string) bool {
 		return false
 	}
 
-	if !validInputSelection(r) {
+	if !validInputSelection(r) || !validSecretSelections(r) {
 		return false
 	}
 	for _, reason := range []string{r.Runtime.DesiredStop, r.Runtime.StopReason} {
