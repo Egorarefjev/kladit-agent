@@ -190,7 +190,7 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		if err = j.root.MkdirAll(relative, 0700); err != nil {
 			return j.emit("failed", "OUTPUT_UNAVAILABLE", nil)
 		}
-		if err = privateOutput(j, relative); err != nil {
+		if err = privateOutput(j.root, relative); err != nil {
 			return j.emit("failed", "OUTPUT_UNAVAILABLE", nil)
 		}
 		if err = j.save(); err != nil {
@@ -263,10 +263,10 @@ func (j *journal) markUnknown(reason string) error {
 	}
 	return j.emit("unknown", reason, nil)
 }
-func privateOutput(j *journal, path string) error {
+func privateOutput(root *os.Root, path string) error {
 	// Every component was created below the anchored private worker directory.
 	for current := path; current != "."; current = filepath.Dir(current) {
-		info, err := j.root.Lstat(current)
+		info, err := root.Lstat(current)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("unsafe output")
 		}

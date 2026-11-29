@@ -96,7 +96,7 @@ func validCompletion(r *record) bool {
 }
 
 func syncOutput(ctx context.Context, j *journal, relative string) error {
-	if err := privateOutput(j, relative); err != nil {
+	if err := privateOutput(j.root, relative); err != nil {
 		return err
 	}
 	root, err := j.root.OpenRoot(relative)
@@ -133,26 +133,11 @@ func syncResultTree(ctx context.Context, root *os.Root, name string, depth int) 
 	if depth > 64 {
 		return fmt.Errorf("result directory nesting exceeds limit")
 	}
-	before, err := root.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if !before.IsDir() && !before.Mode().IsRegular() {
-		return fmt.Errorf("unsupported result entry")
-	}
-	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	if before.IsDir() {
-		flags |= syscall.O_DIRECTORY
-	}
-	f, err := root.OpenFile(name, flags, 0)
+	f, after, err := openResultEntry(root, name)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	after, err := f.Stat()
-	if err != nil || !os.SameFile(before, after) || (after.Mode().IsRegular() && after.Sys().(*syscall.Stat_t).Nlink != 1) {
-		return fmt.Errorf("result entry changed or linked")
-	}
 	if after.IsDir() {
 		for {
 			entries, err := f.ReadDir(128)
@@ -173,4 +158,29 @@ func syncResultTree(ctx context.Context, root *os.Root, name string, depth int) 
 		return err
 	}
 	return f.Sync()
+}
+
+// All result readers use the same no-follow/inode/hardlink boundary.
+func openResultEntry(root *os.Root, name string) (*os.File, os.FileInfo, error) {
+	before, err := root.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !before.IsDir() && !before.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("unsupported result entry")
+	}
+	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if before.IsDir() {
+		flags |= syscall.O_DIRECTORY
+	}
+	f, err := root.OpenFile(name, flags, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) || (after.Mode().IsRegular() && after.Sys().(*syscall.Stat_t).Nlink != 1) {
+		f.Close()
+		return nil, nil, fmt.Errorf("result entry changed or linked")
+	}
+	return f, after, nil
 }

@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8a
+# Opt-in worker — Jobs steps 3–8b
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
 Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 6b (#18) is merged at `e433322`. Step 8a starts from that agent dev.
+agent step 8a (#19) is merged at `f86c8db`. Step 8b starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -14,7 +14,8 @@ Feature PRs target dev; main is outside this stage's scope.
 | 6a | [agent #17](https://github.com/Egorarefjev/kladit-agent/pull/17) | Merged in dev, 8e90e70 | Local cancel/timeout independent of sync; persisted TERM/KILL and exit evidence; readiness remains false | 6b |
 | 6b | [agent #18](https://github.com/Egorarefjev/kladit-agent/pull/18) | Merged in dev, e433322 | Independent bounded durable stdout/stderr delivery; restart/retry and truncation; readiness remains false | 7 |
 | 7a/7b | [app #65](https://github.com/Egorarefjev/kladit/pull/65), [#66](https://github.com/Egorarefjev/kladit/pull/66) | Merged in dev, 132e396 | Owner-scoped result read control, streaming relay/Range, lifecycle guards | 8a |
-| 8a | This PR | Pending review | Durable local output completion and ordered terminal reporting | 8b: bounded output listing; then file streaming/Range and drain in separate PRs |
+| 8a | [agent #19](https://github.com/Egorarefjev/kladit-agent/pull/19) | Merged in dev, f86c8db | Durable local output completion and ordered terminal reporting | 8b |
+| 8b | This PR | Pending review | Scoped, bounded output listing | 8c: file streaming/Range; then resource allowlists and drain |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -45,7 +46,7 @@ start permit. This PR supplies and tests Docker execution/reconciliation interna
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
 local result finalization in step 8a, and full activation/GUI after step 9 verification.
 A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. Listing, download, resource allowlists and drain remain pending.
+local output completion. Download, resource allowlists and drain remain pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -199,7 +200,7 @@ Docker's existing local/non-blocking 10 MiB log configuration stays bounded. Log
 are best effort before capture: Docker can drop bytes under buffer pressure, or
 rotate before a first cursor exists, without exposing a loss counter. Those losses
 cannot be proved by this API; this is not a lossless audit log. Observed cursor
-losses are always marked. Local completion is described below; result reading/streaming remains pending.
+losses are always marked. Local completion is described below; file streaming remains pending.
 
 ## Local output completion (8a)
 
@@ -226,6 +227,33 @@ context cancellation; traversal checks cancellation between entries. Completion 
 after compute has stopped and outside Docker observation deadlines. This relies on
 filesystem/device fsync guarantees and a dedicated host with no external output writers;
 it is not an immutable snapshot or protection against a compromised host.
+
+## Output listing (8b)
+
+Advertise `jobs.results.read.v1` only; file streaming capability remains absent.
+At most two scoped listing commands arrive in sync. The supervisor validates their
+attempt/job/spec/generation against current state or a durable tombstone and requires
+observed exit. One independent task enumerates and replies, without holding the
+journal or delaying compute observation. Old sync responses remain compatible.
+Local execute policy gates reads and is reloaded before enumeration and sending;
+owner-side disable does not erase access to retained results. Expired commands are
+ignored. Read-scoped 403/409 never stop another job; machine 401 triggers revocation.
+Pending requests redeliver on subsequent sync, without retrying compute or caching
+file contents. Restart retains files/history; API requests themselves remain ephemeral.
+
+All opens stay below the journal's anchored output root and reuse completion's
+no-follow/inode/hardlink checks. Relative paths reject traversal, control characters
+and backslashes; every directory component is checked. Unsafe entries fail the page.
+Pages contain at most 64 entries and reserve JSON envelope space below the API's
+16 KiB limit. Enumeration has a two-second budget and constant-size directory reads;
+no complete directory sorting or file-content hashing. Metadata versions include
+inode/device, size, mode, links and nanosecond modification/change timestamps.
+
+Opaque cursors bind directory metadata, path and attempt plus an entry offset.
+Resume rescans only the skipped prefix in native filesystem order with cancellation
+checks; a directory change rejects the cursor as RESULT_CHANGED. This is bounded
+memory pagination, not a sorted immutable snapshot; very large prefixes can exceed
+the enumeration budget. Listing/transfer failure does not alter the compute result.
 
 ## Code and verification
 

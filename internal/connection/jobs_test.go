@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const workerGeneration = "12345678-1234-4234-8234-123456789abc"
@@ -23,6 +24,10 @@ func TestJobsProtocol(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&sent) != nil || sent.PreflightOK || sent.WorkerGeneration != workerGeneration {
 			t.Error("bad worker handshake")
 		}
+		if len(sent.Capabilities) > 1 {
+			_ = json.NewEncoder(w).Encode(JobsResponse{Version: 1, WorkerGeneration: workerGeneration, ReadRequests: []ResultReadRequest{{RequestID: workerGeneration, JobID: workerGeneration, AttemptID: workerGeneration, SpecHash: strings.Repeat("a", 64), WorkerGeneration: workerGeneration, RequestToken: testToken, Kind: "list", ExpiresAt: time.Now().Add(time.Second)}}})
+			return
+		}
 		fmt.Fprintf(w, `{"version":1,"worker_generation":%q,"enabled":false,"ack":null,"assignment":null}`, workerGeneration)
 	}))
 	defer server.Close()
@@ -30,6 +35,11 @@ func TestJobsProtocol(t *testing.T) {
 	response, err := c.SyncJobs(context.Background(), request)
 	if err != nil || response.Assignment != nil || response.Enabled {
 		t.Fatal("handshake failed", err)
+	}
+	request.Capabilities = append(request.Capabilities, ResultReadCapability)
+	response, err = c.SyncJobs(context.Background(), request)
+	if err != nil || len(response.ReadRequests) != 1 || !ValidResultReadRequest(response.ReadRequests[0], workerGeneration) {
+		t.Fatal("listing command not decoded", err)
 	}
 	c.endpoint = server.URL + "/custom-metrics"
 	if _, err = c.SyncJobs(context.Background(), request); err == nil {

@@ -189,7 +189,7 @@ func TestLogsDurableReplayTerminalTailAndQuota(t *testing.T) {
 	if err := j.saveLogs(result); err != nil {
 		t.Fatal(err)
 	}
-	history, _ = j.logRecord(id)
+	history, _ = j.attemptRecord(id)
 	result = runLogTask(context.Background(), d, client, options, *history)
 	if result.err != nil || !result.logs.Done || result.logs.Pending != nil {
 		t.Fatal("marker not acknowledged", result.err)

@@ -75,11 +75,12 @@ type JobACK struct {
 
 // JobsResponse contains at most one assignment, on the same backend origin.
 type JobsResponse struct {
-	Version          int            `json:"version"`
-	WorkerGeneration string         `json:"worker_generation"`
-	Enabled          bool           `json:"enabled"`
-	ACK              *JobACK        `json:"ack"`
-	Assignment       *JobAssignment `json:"assignment"`
+	ReadRequests     []ResultReadRequest `json:"read_requests,omitempty"`
+	Version          int                 `json:"version"`
+	WorkerGeneration string              `json:"worker_generation"`
+	Enabled          bool                `json:"enabled"`
+	ACK              *JobACK             `json:"ack"`
+	Assignment       *JobAssignment      `json:"assignment"`
 }
 
 // JobsError contains only a status, never a URL, response body or secret.
@@ -157,7 +158,7 @@ func (c *Client) SyncJobs(ctx context.Context, request JobsRequest) (JobsRespons
 	var result JobsResponse
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 1 || result.WorkerGeneration != request.WorkerGeneration {
+	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 1 || result.WorkerGeneration != request.WorkerGeneration || len(result.ReadRequests) > 2 {
 		return JobsResponse{}, fmt.Errorf("invalid worker response")
 	}
 	if result.ACK != nil && (!ValidJobIdentity(result.ACK.AttemptID) || result.ACK.Seq == 0 || result.ACK.Seq > 9007199254740991) {
