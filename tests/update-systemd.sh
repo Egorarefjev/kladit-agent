@@ -104,15 +104,18 @@ for version in 0.2.1 0.3.0; do
     done
     # A broken executable and SIGQUIT (also status 3) must still roll back.
     mkdir -p "$stage/broken/bin" "$stage/broken/scripts"
-    cp "$bundle/scripts/update.sh" "$stage/broken/scripts/"
+    cp "$bundle/scripts/update.sh" "$bundle/scripts/worker-maintenance.sh" "$bundle/scripts/uninstall.sh" "$stage/broken/scripts/"
     for failure in 'exit 1' 'kill -QUIT $$'; do
         prepare
         active=true
         systemctl start kladit-agent.timer
-        printf '#!/bin/sh\nif [ "$1" = version ]; then echo "kladit-agent 0.4.1"; else %s; fi\n' "$failure" > "$stage/broken/bin/kladit-agent"
+        probe="kladit-rollback-$version-$(printf '%s' "$failure" | sha256sum | cut -c1-16)-$$"
+        printf '#!/bin/sh\nif [ "$1" = version ]; then echo "kladit-agent 0.4.1"; else echo "%s"; %s; fi\n' "$probe" "$failure" > "$stage/broken/bin/kladit-agent"
         chmod 0755 "$stage/broken/bin/kladit-agent"
         sha256sum /etc/kladit-agent/* "$service" "$timer" /etc/systemd/system/kladit-agent.service.d/* > "$stage/before"
         if sh "$stage/broken/scripts/update.sh"; then exit 1; fi
+        journalctl --sync
+        journalctl -u kladit-agent.service --no-pager -o cat | grep -Fqx "$probe"
         test "$("$binary" version)" = "kladit-agent $version"
         check_state
     done
