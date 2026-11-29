@@ -19,13 +19,19 @@ type inputSelection struct {
 }
 
 func validInputSelection(r *record) bool {
-	var spec jobSpec
+	selected := r.Runtime.Input
+	// A rejected spec with no created container needs no input binding. Preserve its replay.
+	if selected == nil && r.Runtime.ContainerID == "" {
+		return true
+	}
+	var spec struct {
+		InputID *string `json:"input_id"`
+	}
 	if json.Unmarshal(r.Assignment.Spec, &spec) != nil {
 		return false
 	}
-	selected := r.Runtime.Input
 	if selected == nil {
-		return spec.InputID == nil || r.Runtime.ContainerID == ""
+		return spec.InputID == nil
 	}
 	return spec.InputID != nil && *spec.InputID == selected.ID && policy.ValidResourceID(selected.ID) && policy.ValidInputPath(selected.Source) && selected.Inode != 0
 }

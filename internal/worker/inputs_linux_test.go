@@ -173,3 +173,37 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 		t.Fatal("remap did not stop workload")
 	}
 }
+
+func TestInputValidationPreservesRejectedSpecReplay(t *testing.T) {
+	j, options, a := runnerFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer func() { j.Close() }()
+	a.Spec = []byte(strings.Replace(string(a.Spec), `"input_id":null`, `"input_id":42`, 1))
+	canonical, _ := canonicalSpec(a.Spec)
+	a.SpecHash = fmt.Sprintf("%x", sha256.Sum256(canonical))
+	j.state.Current.Assignment.Spec = a.Spec
+	j.state.Current.Assignment.SpecHash = a.SpecHash
+	j.state.Current.Report.SpecHash = a.SpecHash
+	p, err := policy.LoadWorker(options.PolicyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseSpec(a, p); err == nil {
+		t.Fatal("malformed spec accepted")
+	}
+	if err := j.emit("failed", "INVALID_JOB_SPEC", nil); err != nil {
+		t.Fatal(err)
+	}
+	pending := j.state.Current.Report
+	j.Close()
+	j, err = openJournal(options.StatePath)
+	if err != nil {
+		t.Fatal("rejected spec cannot replay", err)
+	}
+	if j.state.Current.Report != pending || j.state.Current.Acked {
+		t.Fatal("pending rejection changed")
+	}
+	acknowledge(t, j)
+	if j.state.Current != nil {
+		t.Fatal("rejection ACK did not free slot")
+	}
+}
