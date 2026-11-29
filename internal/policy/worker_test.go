@@ -39,3 +39,17 @@ func TestWorkerPolicy(t *testing.T) {
 		t.Fatal("metrics policy accepted worker privileges")
 	}
 }
+
+func TestWorkerInputProfiles(t *testing.T) {
+	for _, raw := range []string{`{"dataset":"/srv/data"}`, `{}`} {
+		p, err := parseWorker([]byte(strings.Replace(validWorker, `"version":1`, `"inputs":`+raw+`,"version":1`, 1)))
+		if err != nil || p.Inputs == nil {
+			t.Fatal("input policy rejected", err)
+		}
+	}
+	for _, raw := range []string{`null`, `[]`, `{"../escape":"/srv/data"}`, `{"data":"/"}`, `{"data":"relative"}`, `{"data":"/srv/../etc"}`, `{"data":"/srv/data","data":"/srv/other"}`} {
+		if _, err := parseWorker([]byte(strings.Replace(validWorker, `"version":1`, `"inputs":`+raw+`,"version":1`, 1))); err == nil {
+			t.Fatal("invalid input policy accepted")
+		}
+	}
+}

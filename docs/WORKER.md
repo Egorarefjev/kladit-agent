@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8c
+# Opt-in worker — Jobs steps 3–8d
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
 Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 8b (#20) is merged at `8aeb133`. Step 8c starts from that agent dev.
+agent step 8c (#21) is merged at `50121be`. Step 8d starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -16,7 +16,8 @@ Feature PRs target dev; main is outside this stage's scope.
 | 7a/7b | [app #65](https://github.com/Egorarefjev/kladit/pull/65), [#66](https://github.com/Egorarefjev/kladit/pull/66) | Merged in dev, 132e396 | Owner-scoped result read control, streaming relay/Range, lifecycle guards | 8a |
 | 8a | [agent #19](https://github.com/Egorarefjev/kladit-agent/pull/19) | Merged in dev, f86c8db | Durable local output completion and ordered terminal reporting | 8b |
 | 8b | [agent #20](https://github.com/Egorarefjev/kladit-agent/pull/20) | Merged in dev, 8aeb133 | Scoped, bounded output listing | 8c |
-| 8c | This PR | Pending review | Scoped binary streaming and Range resume | Resource allowlists; then drain/reconciliation |
+| 8c | [agent #21](https://github.com/Egorarefjev/kladit-agent/pull/21) | Merged in dev, 50121be | Scoped binary streaming and Range resume | 8d |
+| 8d | This PR | Pending review | Local input allowlist and pinned read-only dataset mount | Secret allowlist; then drain/reconciliation |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -47,7 +48,7 @@ start permit. This PR supplies and tests Docker execution/reconciliation interna
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
 local result finalization in step 8a, and full activation/GUI after step 9 verification.
 A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. Resource allowlists and drain remain pending.
+local output completion. Secret allowlist and drain remain pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -86,10 +87,10 @@ start. VRAM is a suitability check, not a quota. This cannot prevent another hos
 process taking the GPU after preflight; dedicate the worker. NVIDIA driver/runtime
 behavior still requires a real GPU integration host.
 
-Step 4 supports the default local output storage only. Input IDs, secret refs, other
+Output storage remains the default local profile. Step 8d supports allowlisted input IDs; secret refs, other
 storage IDs and remote/delete-source destinations fail explicitly; they are never
-silently ignored or translated into arbitrary host paths. Local resource allowlists
-and result lifecycle must be completed before exposing their UI. Public digest-pinned
+silently ignored or translated into arbitrary host paths. Remaining local resource
+and lifecycle gates must be completed before exposing their UI. Public digest-pinned
 images only; no registry credentials or host shell. Images with Docker VOLUME metadata
 are rejected rather than adding implicit writable volumes.
 
@@ -112,7 +113,7 @@ Fixed profile: restart=no, no auto-remove/privileged/host PID/IPC/network or por
 cap-drop ALL, no-new-privileges, read-only rootfs, private IPC, bounded tmpfs/shm/PIDs,
 CPU CFS quota and hard RAM limit with swap disabled. Entrypoint/Cmd are replaced by
 explicit argv. Image healthchecks are disabled. UID/GID equal the local worker's
-static UID/GID. Only a per-attempt output directory is bind mounted at `/output:rw`,
+static UID/GID. A per-attempt output directory is bind mounted at `/output:rw`,
 which is also the working directory. Local Docker logging is bounded/non-blocking;
 backend chunk delivery is described below. Bind output has no hard disk quota.
 
@@ -282,6 +283,36 @@ Restart does not resume uploads: API requests/grants are ephemeral and single-us
 Resume uses a new owner request with the same file version and a fresh Range. Read
 errors do not rewrite compute outcomes; only machine 401 triggers local revocation.
 A successful API upload ACK confirms relay completion, not durable browser storage.
+
+## Local input datasets (8d)
+
+Optional worker policy `inputs` maps at most 32 IDs to absolute, normalized directory
+paths, for example `"inputs": {"training": "/srv/kladit-datasets/training"}`. IDs use
+1–64 ASCII letters/digits/underscore/hyphen, beginning with a letter or digit. Omitted
+or empty mapping permits no inputs; null, duplicate keys and malformed paths deny
+policy. A job sends only input_id, never a host path. Unknown IDs fail INPUT_NOT_ALLOWED.
+Worker defaults/installer permissions do not change; prepare dataset ownership and
+read/search access explicitly for the unprivileged worker. Nothing chmods/copies or
+uploads datasets. ProtectHome and other existing service restrictions remain active.
+
+Before create and again before start, require an accessible directory with no symlink
+in any ancestor. System credential/runtime directories, .ssh paths and overlap with
+worker journal/config/token/policy are forbidden. /tmp and /var/tmp are unsupported:
+PrivateTmp gives the worker a different namespace from the host Docker daemon.
+The journal pins ID, path, device and inode before create, so restart/lost responses
+cannot silently rebind another dataset. Policy remapping/removal triggers the existing
+local stop flow even during API outages. A replaced directory fails INPUT_CHANGED;
+missing/unsafe filesystem paths fail INPUT_UNAVAILABLE, without reflected host paths.
+
+Docker receives one additional `/input:ro`, rprivate, NonRecursive bind. Both mount
+profiles are validated during adoption/reconciliation; writable, recursive, foreign or
+extra mounts are refused. Submounts are deliberately excluded (see
+[Docker recursive mounts](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts)).
+This avoids relying on kernel-dependent recursive read-only behavior. Owners must
+keep dataset paths and content immutable through preparation and execution; checks
+are not a filesystem snapshot or protection against an adversarial host/root daemon.
+Only directories intentionally classified as task data belong in this allowlist.
+Secrets and other storage IDs remain explicitly unsupported in this PR.
 
 ## Code and verification
 

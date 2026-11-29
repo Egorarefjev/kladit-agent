@@ -5,18 +5,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
 // Worker is a separate local opt-in profile. The metrics policy is unchanged.
 type Worker struct {
-	GPUs               []string        `json:"gpus,omitempty"`
-	GPUIdleMemoryBytes uint64          `json:"gpu_idle_memory_bytes,omitempty"`
-	Version            int             `json:"version"`
-	Capabilities       map[string]bool `json:"capabilities"`
-	Limits             WorkerLimits    `json:"limits"`
-	MinFreeDiskBytes   uint64          `json:"min_free_disk_bytes"`
-	MinFreeMemoryBytes uint64          `json:"min_free_memory_bytes"`
+	Inputs             map[string]string `json:"inputs,omitempty"`
+	GPUs               []string          `json:"gpus,omitempty"`
+	GPUIdleMemoryBytes uint64            `json:"gpu_idle_memory_bytes,omitempty"`
+	Version            int               `json:"version"`
+	Capabilities       map[string]bool   `json:"capabilities"`
+	Limits             WorkerLimits      `json:"limits"`
+	MinFreeDiskBytes   uint64            `json:"min_free_disk_bytes"`
+	MinFreeMemoryBytes uint64            `json:"min_free_memory_bytes"`
 }
 
 // WorkerLimits bounds later per-job resource requests; it never reserves resources.
@@ -46,7 +49,7 @@ func parseWorker(data []byte) (Worker, error) {
 		return Worker{}, fmt.Errorf("invalid worker policy")
 	}
 	for key := range fields {
-		if key != "gpus" && key != "gpu_idle_memory_bytes" && key != "version" && key != "capabilities" && key != "limits" && key != "min_free_disk_bytes" && key != "min_free_memory_bytes" {
+		if key != "inputs" && key != "gpus" && key != "gpu_idle_memory_bytes" && key != "version" && key != "capabilities" && key != "limits" && key != "min_free_disk_bytes" && key != "min_free_memory_bytes" {
 			return Worker{}, fmt.Errorf("unknown worker policy field")
 		}
 	}
@@ -68,9 +71,22 @@ func parseWorker(data []byte) (Worker, error) {
 			return Worker{}, fmt.Errorf("unknown worker limit")
 		}
 	}
+	if raw, ok := fields["inputs"]; ok {
+		if _, err := object(raw); err != nil {
+			return Worker{}, fmt.Errorf("invalid input policy")
+		}
+	}
 	var p Worker
 	if json.Unmarshal(data, &p) != nil || p.Version != 1 || p.Limits.CPUMillis == 0 || p.Limits.CPUMillis > 9007199254740991 || p.Limits.MemoryBytes == 0 || p.Limits.MemoryBytes > 9007199254740991 || p.Limits.TimeoutSeconds == 0 || p.Limits.TimeoutSeconds > 86400 || p.MinFreeDiskBytes == 0 || p.MinFreeDiskBytes > 9007199254740991 || p.MinFreeMemoryBytes == 0 || p.MinFreeMemoryBytes > 9007199254740991 {
 		return Worker{}, fmt.Errorf("invalid worker policy or limits")
+	}
+	if len(p.Inputs) > 32 {
+		return Worker{}, fmt.Errorf("too many input profiles")
+	}
+	for id, path := range p.Inputs {
+		if !ValidResourceID(id) || !ValidInputPath(path) {
+			return Worker{}, fmt.Errorf("invalid input profile")
+		}
 	}
 	if len(p.GPUs) > 16 || p.GPUIdleMemoryBytes > 1073741824 {
 		return Worker{}, fmt.Errorf("invalid GPU policy")
@@ -92,3 +108,10 @@ func parseWorker(data []byte) (Worker, error) {
 
 // ExecuteAllowed is false for missing or explicitly disabled local permission.
 func (p Worker) ExecuteAllowed() bool { return p.Capabilities["jobs.execute"] }
+
+var resourceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+func ValidResourceID(id string) bool { return resourceID.MatchString(id) }
+func ValidInputPath(path string) bool {
+	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsRune(path, 0)
+}
