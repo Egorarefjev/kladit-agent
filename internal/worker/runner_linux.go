@@ -85,6 +85,11 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
 	}
+	if j.draining() {
+		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+			return err
+		}
+	}
 	if advanced, err := j.advanceExit(); advanced || err != nil {
 		return err
 	}

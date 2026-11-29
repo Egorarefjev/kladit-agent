@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8e
+# Opt-in worker — Jobs steps 3–8f
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
 Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 8d (#22) is merged at `82c42db`. Step 8e starts from that agent dev.
+agent step 8e (#23) is merged at `fb114a1`. Step 8f starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -18,7 +18,8 @@ Feature PRs target dev; main is outside this stage's scope.
 | 8b | [agent #20](https://github.com/Egorarefjev/kladit-agent/pull/20) | Merged in dev, 8aeb133 | Scoped, bounded output listing | 8c |
 | 8c | [agent #21](https://github.com/Egorarefjev/kladit-agent/pull/21) | Merged in dev, 50121be | Scoped binary streaming and Range resume | 8d |
 | 8d | [agent #22](https://github.com/Egorarefjev/kladit-agent/pull/22) | Merged in dev, 82c42db | Local input allowlist and pinned read-only dataset mount | 8e |
-| 8e | This PR | Pending review | Local secret file allowlist and pinned read-only mounts | Drain/reconciliation |
+| 8e | [agent #23](https://github.com/Egorarefjev/kladit-agent/pull/23) | Merged in dev, fb114a1 | Local secret file allowlist and pinned read-only mounts | 8f |
+| 8f | This PR | Pending review | Durable CLI drain/resume and idle acknowledgement | Maintenance integration: update/uninstall/re-enrollment guards |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
@@ -49,7 +50,7 @@ start permit. This PR supplies and tests Docker execution/reconciliation interna
 not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
 local result finalization in step 8a, and full activation/GUI after step 9 verification.
 A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. Drain/reconciliation remains pending.
+local output completion. CLI drain is available (8f); maintenance integration/re-enrollment reconciliation remains pending.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -139,7 +140,7 @@ restarts and redelivery. Step 3 terminal journal records are still readable. Fil
 use an os.Root anchor, no-follow/private regular checks, exclusive retained flock,
 file fsync, atomic rename and directory fsync. Missing/corrupt state never invents
 a new generation. History is bounded to 1024 tombstones; no automatic state wipe.
-Update/uninstall refuses a worker profile until drain/reconciliation is implemented.
+Update/uninstall still refuses a worker profile; CLI drain (8f) does not bypass these guards.
 
 ## Cancellation and runtime timeout (6a)
 
@@ -346,7 +347,49 @@ Docker gets only the requested files at `/run/secrets/<id>:ro`, rprivate/nonrecu
 Profile reconciliation validates every mount against persisted bindings. Values never
 enter generated env/argv, reports or the journal. Workloads themselves can print or
 copy secrets into output; there is no promise of automatic log/result redaction or
-secure erasure. Source files are retained. Nondefault storage and drain stay pending.
+secure erasure. Source files are retained. Nondefault storage and maintenance integration stay pending.
+
+## Durable CLI drain and resume (8f)
+
+`worker --drain` persists a requested latch under the existing exclusive journal lock
+before network/start operations. Normal restarts preserve it. New assignments are
+persisted and cancelled without creating/starting containers; current work follows
+existing TERM/KILL, identity reconciliation, local completion and terminal reporting.
+Unknown/missing/foreign execution remains reserved; no force-clear/reset is provided.
+During drain, sync advertises execute_allowed=false and only jobs.execute.v1, removing
+result-read/stream capabilities. Existing supervisor shutdown waits for its read tasks;
+the replacement process cannot acquire the journal lock before that shutdown finishes.
+No new result task starts during drain. Physical jobs.execute policy still gates logs;
+keep it enabled to flush tails. Backend owner enablement and metrics are unchanged.
+
+Completion requires no current attempt, no in-flight sync/log/read task, every retained
+log spool acknowledged/done, and an authenticated same-generation sync response with
+no assignment after execute_allowed=false. Log indexing reuses bounded batches; blocked
+or corrupt history cannot certify completion. API outages, missing terminal ACKs and
+revocation leave drain incomplete. Interruption returns nonzero and preserves the latch.
+A completed drain is fsynced before successful exit; completed normal restarts stay
+inactive without contacting the API. Only explicit --resume clears a completed latch;
+it refuses requested/incomplete drain, is idempotent after resume, and preserves the
+generation/tombstones/results. Resume does not override local policy or owner disable.
+
+Do not run a second supervisor alongside the service: it cannot acquire the lock.
+To request drain, configure the existing worker unit's ExecStart override and restart
+it (retain the existing policy/config/token/state/socket arguments):
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/lib/kladit-agent/kladit-agent worker --token-file /run/kladit-worker/token --drain
+```
+
+Use `systemctl edit kladit-worker` and `systemctl restart kladit-worker`; wait for
+successful exit and the journal message "Worker drained; reports/logs acknowledged
+and backend idle". Restarting the supervisor itself does not kill compute; the drain
+supervisor performs controlled stop. For resume, change only --drain to --resume in
+the override and start the unit. --check cannot be combined with either mode. No
+state-file editing, source deletion, token/generation replacement or force recovery.
+This PR provides the local drain protocol, not permission to update/uninstall: shared
+binary scripts and backend maintenance/generation guards remain for the next step.
 
 ## Code and verification
 

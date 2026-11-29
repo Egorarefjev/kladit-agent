@@ -22,6 +22,10 @@ type syncResult struct {
 // Run owns all journal mutations. One bounded outgoing sync runs independently so
 // a blocked API request cannot delay the local timeout/stop observer.
 func Run(ctx context.Context, options Options) error {
+	if (options.Drain && options.Resume) || (options.Check && (options.Drain || options.Resume)) {
+		return fmt.Errorf("worker check/drain/resume modes are mutually exclusive")
+	}
+
 	p, policyErr := policy.LoadWorker(options.PolicyPath)
 	if policyErr != nil || !p.ExecuteAllowed() {
 		if _, err := os.Lstat(filepath.Join(options.StatePath, "state.json")); err != nil || options.Check {
@@ -46,6 +50,16 @@ func Run(ctx context.Context, options Options) error {
 		return err
 	}
 	defer j.Close()
+	if err = j.setDrainMode(options); err != nil {
+		return err
+	}
+	if j.state.Drain == "complete" {
+		if options.Log != nil {
+			fmt.Fprintln(options.Log, "Worker drained; explicit --resume required")
+		}
+		return nil
+	}
+
 	docker := newDocker(options.DockerSocket)
 	defer docker.close()
 	client, fatal := workerClient(options)
@@ -77,13 +91,15 @@ func Run(ctx context.Context, options Options) error {
 	logBackoff := time.Second
 	nextSync := time.Time{}
 	notifiedDenied, sentAllowed, failed := false, false, false
+	backendIdle := false
+	drainWarning := false
 	for {
 		if ctx.Err() != nil {
-			return nil
+			return j.stopResult()
 		}
 		if err = j.completeOutput(ctx); err != nil {
 			if ctx.Err() != nil {
-				return nil
+				return j.stopResult()
 			}
 			return err
 		}
@@ -99,6 +115,21 @@ func Run(ctx context.Context, options Options) error {
 		if fatal != nil && j.stopped() {
 			return fatal
 		}
+		if j.draining() {
+			if j.drainLogBlocked && !drainWarning {
+				fmt.Fprintln(log, "Worker drain waiting for log reconciliation")
+				drainWarning = true
+			}
+			if pending == nil && logPending == nil && len(readActive) == 0 {
+				if err = j.finishDrain(backendIdle); err != nil {
+					return err
+				}
+				if j.state.Drain == "complete" {
+					fmt.Fprintln(log, "Worker drained; reports/logs acknowledged and backend idle")
+					return nil
+				}
+			}
+		}
 		p, policyErr = policy.LoadWorker(options.PolicyPath)
 		allowed := policyErr == nil && p.ExecuteAllowed()
 		r := j.state.Current
@@ -110,12 +141,15 @@ func Run(ctx context.Context, options Options) error {
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
-			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability}, ExecuteAllowed: allowed, PreflightOK: false}
+			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability}, ExecuteAllowed: allowed && !j.draining(), PreflightOK: false}
+			if j.draining() {
+				request.Capabilities = []string{"jobs.execute.v1"}
+			}
 			if r := j.state.Current; r != nil && !r.Acked {
 				report := r.Report
 				request.Report = &report
 			}
-			sentAllowed = allowed
+			sentAllowed = request.ExecuteAllowed
 			result := make(chan syncResult, 1)
 			pending = result
 			calls.Add(1)
@@ -151,7 +185,7 @@ func Run(ctx context.Context, options Options) error {
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return j.stopResult()
 		case <-ticker.C:
 		case read := <-readPending:
 			delete(readActive, read.id)
@@ -226,6 +260,7 @@ func Run(ctx context.Context, options Options) error {
 				}
 				continue
 			}
+			backendIdle = j.draining() && !sentAllowed && j.state.Current == nil && result.response.Assignment == nil
 			for id, expires := range readConsumed {
 				if !time.Now().Before(expires) {
 					delete(readConsumed, id)
@@ -233,7 +268,7 @@ func Run(ctx context.Context, options Options) error {
 			}
 			for _, item := range j.prepareResultReads(result.response.ReadRequests) {
 				id := item.request.RequestID
-				if readActive[id] || !readConsumed[id].IsZero() || len(readActive) >= 2 {
+				if j.draining() || readActive[id] || !readConsumed[id].IsZero() || len(readActive) >= 2 {
 					continue
 				}
 				readActive[id] = true
