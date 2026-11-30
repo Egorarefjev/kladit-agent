@@ -232,7 +232,9 @@ func TestSupervisorStopsDuringBlockedSyncAndOnRevocation(t *testing.T) {
 					json.NewEncoder(w).Encode(connection.JobsResponse{Version: 1, WorkerGeneration: generation, Enabled: true})
 					return
 				}
-				once.Do(func() { close(entered) })
+				if mode != "blocked-preflight" {
+					once.Do(func() { close(entered) })
+				}
 				if mode == "revoked" || mode == "logs-revoked" {
 					w.WriteHeader(401)
 					return

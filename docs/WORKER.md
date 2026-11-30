@@ -22,7 +22,7 @@ Feature PRs target dev; main is outside this stage's scope.
 | 8f | [agent #24](https://github.com/Egorarefjev/kladit-agent/pull/24) | Merged in dev, 746fd24 | Durable CLI drain/resume and idle acknowledgement | 8g |
 | 8g | [agent #25](https://github.com/Egorarefjev/kladit-agent/pull/25) | Merged in dev, e3cb548 | Worker update/uninstall under a retained journal lease | Backend recovery/UI |
 | 8h/9a–9c | [app #67](https://github.com/Egorarefjev/kladit/pull/67), [#68](https://github.com/Egorarefjev/kladit/pull/68), [#69](https://github.com/Egorarefjev/kladit/pull/69), [#70](https://github.com/Egorarefjev/kladit/pull/70) | Merged in app dev, 5501d79 | Owner recovery, worker controls, create/status/cancel, logs and results | 9d |
-| 9d1 | This PR | Pending review | Local runtime readiness replaces the fixed false advertisement; checks stay independent of local stop/timeout | 9d2: API/worker Docker integration |
+| 9d1 | [agent #26](https://github.com/Egorarefjev/kladit-agent/pull/26) | Pending review | Local runtime readiness replaces the fixed false advertisement; checks stay independent of local stop/timeout | 9d2: API/worker Docker integration |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
