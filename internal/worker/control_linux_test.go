@@ -205,10 +205,10 @@ func TestNaturalExitWinsLateCancelAndMissingContainerStaysUnknown(t *testing.T) 
 }
 
 func TestSupervisorStopsDuringBlockedSyncAndOnRevocation(t *testing.T) {
-	for _, mode := range []string{"blocked-sync", "revoked", "invalid-policy", "blocked-logs", "logs-revoked"} {
+	for _, mode := range []string{"blocked-preflight", "blocked-sync", "revoked", "invalid-policy", "blocked-logs", "logs-revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			j, options, _, _, f := activeFixture(t)
-			if mode == "blocked-sync" || mode == "blocked-logs" {
+			if mode == "blocked-preflight" || mode == "blocked-sync" || mode == "blocked-logs" {
 				seedStart(t, j, f, time.Now().Add(-28*time.Second))
 			}
 			if mode == "blocked-logs" || mode == "logs-revoked" {
@@ -221,6 +221,11 @@ func TestSupervisorStopsDuringBlockedSyncAndOnRevocation(t *testing.T) {
 			j.Close()
 			entered := make(chan struct{})
 			release := make(chan struct{})
+			if mode == "blocked-preflight" {
+				f.mu.Lock()
+				f.infoStarted, f.infoRelease = entered, release
+				f.mu.Unlock()
+			}
 			var once sync.Once
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if (mode == "blocked-logs" || mode == "logs-revoked") && r.URL.Path != "/api/v1/agent/jobs/logs" {
@@ -275,7 +280,7 @@ func TestSupervisorStopsDuringBlockedSyncAndOnRevocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer saved.Close()
-			want := map[string]string{"blocked-sync": "TIMEOUT", "revoked": "AGENT_REVOKED", "invalid-policy": "EXECUTION_DISABLED", "blocked-logs": "TIMEOUT", "logs-revoked": "AGENT_REVOKED"}[mode]
+			want := map[string]string{"blocked-preflight": "TIMEOUT", "blocked-sync": "TIMEOUT", "revoked": "AGENT_REVOKED", "invalid-policy": "EXECUTION_DISABLED", "blocked-logs": "TIMEOUT", "logs-revoked": "AGENT_REVOKED"}[mode]
 			if saved.state.Current.Runtime.StopReason != want {
 				t.Fatal("stop intent was not durable")
 			}
