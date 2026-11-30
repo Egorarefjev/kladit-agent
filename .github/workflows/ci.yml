@@ -57,7 +57,8 @@ jobs:
                   payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                   if self.path == "/api/v1/agent/jobs/sync":
                       assert self.headers.get("Authorization") == "Bearer " + "a" * 43
-                      assert payload["version"] == 1 and payload["preflight_ok"] is False
+                      assert payload["version"] == 1
+                      assert payload["preflight_ok"] is payload["execute_allowed"]
                       assert isinstance(payload["execute_allowed"], bool)
                       if not payload["execute_allowed"]:
                           assert payload["capabilities"] == ["jobs.execute.v1"]

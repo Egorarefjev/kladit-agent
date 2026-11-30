@@ -1,9 +1,9 @@
-# Opt-in worker — Jobs steps 3–8g
+# Opt-in worker — Jobs steps 3–9d1
 
 Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
 Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
-Application steps 7a (#65) and 7b (#66) are merged into dev (`132e396`);
-agent step 8f (#24) is merged at `746fd24`. Step 8g starts from that agent dev.
+Application UI steps 9a–9c (#68–#70) are merged into dev (`5501d79`);
+agent step 8g (#25) is merged at `e3cb548`. Step 9d1 starts from that agent dev.
 Feature PRs target dev; main is outside this stage's scope.
 
 | Step | PR | Status | Decisions | Next |
@@ -20,13 +20,17 @@ Feature PRs target dev; main is outside this stage's scope.
 | 8d | [agent #22](https://github.com/Egorarefjev/kladit-agent/pull/22) | Merged in dev, 82c42db | Local input allowlist and pinned read-only dataset mount | 8e |
 | 8e | [agent #23](https://github.com/Egorarefjev/kladit-agent/pull/23) | Merged in dev, fb114a1 | Local secret file allowlist and pinned read-only mounts | 8f |
 | 8f | [agent #24](https://github.com/Egorarefjev/kladit-agent/pull/24) | Merged in dev, 746fd24 | Durable CLI drain/resume and idle acknowledgement | 8g |
-| 8g | This PR | Pending review | Worker update/uninstall under a retained journal lease | Backend re-enrollment/maintenance recovery; then step 9 UI/integration |
+| 8g | [agent #25](https://github.com/Egorarefjev/kladit-agent/pull/25) | Merged in dev, e3cb548 | Worker update/uninstall under a retained journal lease | Backend recovery/UI |
+| 8h/9a–9c | [app #67](https://github.com/Egorarefjev/kladit/pull/67), [#68](https://github.com/Egorarefjev/kladit/pull/68), [#69](https://github.com/Egorarefjev/kladit/pull/69), [#70](https://github.com/Egorarefjev/kladit/pull/70) | Merged in app dev, 5501d79 | Owner recovery, worker controls, create/status/cancel, logs and results | 9d |
+| 9d1 | [agent #26](https://github.com/Egorarefjev/kladit-agent/pull/26) | Pending review | Local runtime readiness replaces the fixed false advertisement; checks stay independent of local stop/timeout | 9d2: API/worker Docker integration |
 
 One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
 PRs before implementation where possible; no chain of unfinished dependent PRs.
-The next application PR updates
-its canonical progress table with merged agent steps; no companion PR just for that
-journal. A merge publishes no release and installs nothing on user machines.
+The next application PR updates its canonical progress table with this merged agent
+step. Step 9d is split before further implementation: 9d1 local runtime readiness;
+9d2 real API/worker Docker workflow with restarts, cancellation, logs and results;
+9d3 disposable NVIDIA/host-reboot verification and activation after successful checks.
+A merge publishes no release and installs nothing on user machines.
 
 ## Activation and current boundary
 
@@ -45,13 +49,21 @@ since binary-only updates retain old helpers. Only the worker unit gets Docker g
 membership. The static user has no login/home; systemd LoadCredential delivers a
 private token, never an argv/env bearer. Worker directories are 0700, files 0600.
 
-**This remains a disposable integration profile. Keep `JOBS_ENABLED=false`.** The
-worker still advertises `preflight_ok:false`; the real backend cannot grant a normal
-start permit. This PR supplies and tests Docker execution/reconciliation internally,
-not user-facing Jobs activation. Cancellation/timeout is implemented in step 6a and bounded durable log delivery in step 6b;
-local result finalization in step 8a, and full activation/GUI after step 9 verification.
-A Docker exit is reported as `finalizing`; terminal success additionally requires durable
-local output completion. CLI drain and guarded local maintenance are available (8f/8g); backend re-enrollment reconciliation remains pending.
+**This remains a disposable integration profile. Keep `JOBS_ENABLED=false`.**
+Before each sync, an allowed, non-draining worker now advertises the result of the
+existing read-only runtime preflight: Docker access, supported rootful Linux/cgroup
+limits and local free-memory/disk thresholds. Denied/draining workers advertise false.
+A runtime failure resets readiness on the next sync; success is not cached.
+The five-second probe runs in the bounded sync task, so local stop/timeout observations
+continue while Docker `/info` is stalled. `--check` runs the same prerequisite probe.
+
+Readiness describes local prerequisites, not authorization to start or proof of GPU
+suitability. Backend feature flag and owner permission remain separate; every create
+and start still checks the current policy, assignment/ACK/start permit, resources and
+requested GPU. Do not enable Jobs until the remaining 9d2/9d3 integration checks pass.
+Cancellation/timeout, bounded durable logs, local completion, result reads, CLI drain
+and guarded maintenance are implemented in steps 6–8; backend recovery and UI are
+merged in application steps 8h/9a–9c.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not

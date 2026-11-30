@@ -269,7 +269,7 @@ func TestSupervisorRechecksPermissionAndReleasesLock(t *testing.T) {
 			t.Error("non-durable generation")
 		}
 		if request.PreflightOK {
-			t.Error("foundation advertised execution readiness")
+			t.Error("unavailable runtime advertised execution readiness")
 		}
 		calls <- request
 		if request.ExecuteAllowed {

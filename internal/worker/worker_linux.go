@@ -43,7 +43,7 @@ func Run(ctx context.Context, options Options) error {
 			return err
 		}
 		if options.Log != nil {
-			_, err := fmt.Fprintln(options.Log, "Worker prerequisites passed; execution readiness remains disabled")
+			_, err := fmt.Fprintln(options.Log, "Worker prerequisites passed; owner permission and per-job checks still required")
 			return err
 		}
 		return nil
@@ -78,7 +78,7 @@ func Run(ctx context.Context, options Options) error {
 	if log == nil {
 		log = io.Discard
 	}
-	fmt.Fprintln(log, "Worker runner active; execution readiness remains disabled")
+	fmt.Fprintln(log, "Worker runner active; local prerequisites checked before sync")
 	ctx, cancel := context.WithCancel(ctx)
 	var calls sync.WaitGroup
 	defer func() { cancel(); calls.Wait() }()
@@ -153,11 +153,16 @@ func Run(ctx context.Context, options Options) error {
 				request.Report = &report
 			}
 			sentAllowed = request.ExecuteAllowed
+			localPolicy := p
 			result := make(chan syncResult, 1)
 			pending = result
 			calls.Add(1)
 			go func() {
 				defer calls.Done()
+				// Probe in the sync task: a stalled Docker daemon must not block local stop/timeout observations.
+				if request.ExecuteAllowed {
+					request.PreflightOK = preflight(ctx, localPolicy, options.StatePath, options.DockerSocket) == nil
+				}
 				response, err := client.SyncJobs(ctx, request)
 				result <- syncResult{response, err}
 			}()

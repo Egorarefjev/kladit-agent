@@ -72,6 +72,8 @@ func runnerFixture(t *testing.T, image string, argv ...string) (*journal, Option
 
 type fakeEngine struct {
 	signals         chan string
+	infoStarted     chan struct{}
+	infoRelease     chan struct{}
 	mu              sync.Mutex
 	container       *containerInfo
 	creates, starts int
@@ -102,6 +104,21 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		if r.URL.Path == "/info" && f.infoRelease != nil {
+			started, release := f.infoStarted, f.infoRelease
+			f.mu.Unlock()
+			select {
+			case started <- struct{}{}:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			f.mu.Lock()
+		}
 		defer f.mu.Unlock()
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/info":

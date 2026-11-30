@@ -102,11 +102,13 @@ Content-Type: application/json
 
 Начиная с агента 0.4.0 каждая NVIDIA GPU передаёт опциональный `uuid` из `nvidia-smi`. Индекс не является устойчивой идентичностью. Без UUID доступна только live-телеметрия; backend не должен объединять историю разных карт по индексу. Остальные имена, единицы и частота snapshots не меняются.
 
-## Opt-in worker (Jobs steps 3–4)
+## Opt-in worker (Jobs steps 3–9d1)
 
 A separate `worker` command/unit uses the application's outgoing Jobs sync v1 without
-changing metrics or enrollment responses. It always advertises `preflight_ok:false`;
-Docker create/start/inspect and durable start-intent reconciliation are implemented
-for isolated testing; cancel/log/result completion follows before activation. Local worker policy, private generation and
-assignment journal, precise fail-closed behavior, install/verification and progress:
-[WORKER.md](WORKER.md). Do not enable backend Jobs execution based only on this step.
+changing metrics or enrollment responses. For an allowed, non-draining worker,
+`preflight_ok` now reflects the bounded local Docker/resource prerequisite check
+before each sync; failure, denied policy and drain advertise false. The check runs
+outside the local stop/timeout observer. It does not grant a start permit or replace
+per-job/GPU checks. Keep backend `JOBS_ENABLED=false` pending end-to-end Docker,
+NVIDIA and host-reboot verification. Local policy, private journal, execution/logs/
+results/maintenance contracts and progress: [WORKER.md](WORKER.md).
