@@ -8,7 +8,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [ "$#" -ge 1 ] && [ "$#" -le 2 ] && [ "$1" = --allow-docker-worker ] || fail 'Usage: sh scripts/worker-install.sh --allow-docker-worker [--check]'
 [ "${2:-}" = '' ] || [ "$2" = --check ] || fail 'Unknown worker installation option.'
 [ "$(id -u)" -eq 0 ] && [ -d /run/systemd/system ] || fail 'Running Linux systemd and root are required.'
-for command in systemctl install getent useradd stat; do
+for command in systemctl install getent useradd stat flock; do
     command -v "$command" >/dev/null || fail "Missing command: $command"
 done
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -17,6 +17,9 @@ for path in /etc/kladit-agent /usr/local/lib/kladit-agent; do
     mode=$(stat -c %a "$path")
     [ "$mode" = 755 ] || fail 'Agent directories must not be writable by another user.'
 done
+# Serialize activation with update/uninstall before checking credentials or worker state.
+exec 9</usr/local/lib/kladit-agent
+flock -n 9 || fail 'Agent maintenance already running.'
 for path in /etc/kladit-agent/token /etc/kladit-agent/connection.json /usr/local/lib/kladit-agent/kladit-agent /usr/local/lib/kladit-agent/uninstall.sh; do
     [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %u "$path")" -eq 0 ] || fail 'Expected existing connected agent credentials/binary.'
 done

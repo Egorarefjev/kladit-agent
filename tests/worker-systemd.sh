@@ -15,6 +15,16 @@ end = s.index('systemctl disable --now kladit-agent.timer', start)
 p.write_text(s[:start] + s[end:])
 LEGACY
 legacy_helper=$(sha256sum /usr/local/lib/kladit-agent/uninstall.sh)
+# Activation must not overlap a shared-binary update or removal, even in check mode.
+(
+    exec 9</usr/local/lib/kladit-agent
+    flock -n 9
+    if output=$(sh "$bundle/scripts/worker-install.sh" --allow-docker-worker --check 9<&- 2>&1); then exit 1; fi
+    printf '%s\n' "$output" | grep -q 'Agent maintenance already running'
+    test ! -e /etc/kladit-agent/worker-policy.json
+    test ! -e /etc/systemd/system/kladit-worker.service
+    ! getent passwd kladit-worker >/dev/null
+)
 sh "$bundle/scripts/worker-install.sh" --allow-docker-worker --check
 test "$legacy_helper" = "$(sha256sum /usr/local/lib/kladit-agent/uninstall.sh)"
 install -d /etc/systemd/system/kladit-worker.service.d
