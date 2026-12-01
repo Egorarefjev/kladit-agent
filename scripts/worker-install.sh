@@ -55,4 +55,4 @@ chmod 0644 /etc/kladit-agent/worker-policy.json
 install -o root -g root -m 0644 "$root/packaging/systemd/kladit-worker.service" /etc/systemd/system/kladit-worker.service
 systemctl daemon-reload
 systemctl enable --now kladit-worker.service
-printf '%s\n' 'Worker foundation enabled. Container execution remains disabled in this build.'
+printf '%s\n' 'Worker enabled. Execution requires local policy, backend/owner permission and a fresh start permit.'

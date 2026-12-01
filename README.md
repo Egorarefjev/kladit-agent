@@ -209,11 +209,12 @@ Bootstrap проверяет SHA-256 комплекта. Контрольные 
 
 Это изменение не переписывает immutable release 0.4.0: для доставки исправления требуется следующий отдельно подготовленный и опубликованный релиз. Изменение обработки доставки должно попасть в новый релиз вместе с актуальным workflow. Обновление остаётся binary-only: например, старый unit 0.2.1 с `PrivateDevices=yes` сохраняется и может ограничивать NVIDIA telemetry; миграция systemd permissions в данное исправление не входит.
 
-## Opt-in worker foundation
+## Opt-in Docker worker
 
-Jobs steps 3–6b add a separate worker profile, Docker create/start/reconciliation,
-cancel/timeout and bounded durable log delivery for disposable integration testing. The metrics installer does not enable it.
-Readiness stays false until the remaining lifecycle/results checks are complete.
-Worker policy, installation, recovery constraints and implementation progress:
-[docs/WORKER.md](docs/WORKER.md). Keep backend `JOBS_ENABLED=false` until the full
-runner/results/UI checks are complete; merging this PR does not publish a release.
+The separate worker profile supports Docker execution/reconciliation, cancellation,
+timeouts, durable logs and local results. The metrics installer does not enable it.
+`preflight_ok` reflects fresh local runtime checks; execution also requires backend
+and owner permission plus a valid start permit. Policy, installation, recovery limits
+and activation checks: [docs/WORKER.md](docs/WORKER.md). Keep backend
+`JOBS_ENABLED=false` until the intended end-to-end, NVIDIA and reboot checks pass.
+Merging this PR does not publish a release.

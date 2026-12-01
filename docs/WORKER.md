@@ -1,36 +1,9 @@
-# Opt-in worker — Jobs steps 3–9d1
+# Opt-in Docker worker
 
-Canonical plan: [Kladit Jobs MVP](https://github.com/Egorarefjev/kladit/blob/dev/docs/kladit-jobs-mvp.md).
-Wire contract: [Jobs sync v1](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md).
-Application UI steps 9a–9c (#68–#70) are merged into dev (`5501d79`);
-agent step 8g (#25) is merged at `e3cb548`. Step 9d1 starts from that agent dev.
-Feature PRs target dev; main is outside this stage's scope.
-
-| Step | PR | Status | Decisions | Next |
-| --- | --- | --- | --- | --- |
-| 3 | [agent #15](https://github.com/Egorarefjev/kladit-agent/pull/15) | Merged in dev, bcca01a | Separate unit/policy, stable generation, private journal; metrics untouched | 4 |
-| 4 | [agent #16](https://github.com/Egorarefjev/kladit-agent/pull/16) | Merged in dev, 369479b | Deterministic create; durable one-way start intent; inspect-only recovery; CPU/RAM/GPU profile; readiness remains false | 5 |
-| 5 | [app #64](https://github.com/Egorarefjev/kladit/pull/64) | Merged in dev, c80508b | Bounded backend log chunks | 6a |
-| 6a | [agent #17](https://github.com/Egorarefjev/kladit-agent/pull/17) | Merged in dev, 8e90e70 | Local cancel/timeout independent of sync; persisted TERM/KILL and exit evidence; readiness remains false | 6b |
-| 6b | [agent #18](https://github.com/Egorarefjev/kladit-agent/pull/18) | Merged in dev, e433322 | Independent bounded durable stdout/stderr delivery; restart/retry and truncation; readiness remains false | 7 |
-| 7a/7b | [app #65](https://github.com/Egorarefjev/kladit/pull/65), [#66](https://github.com/Egorarefjev/kladit/pull/66) | Merged in dev, 132e396 | Owner-scoped result read control, streaming relay/Range, lifecycle guards | 8a |
-| 8a | [agent #19](https://github.com/Egorarefjev/kladit-agent/pull/19) | Merged in dev, f86c8db | Durable local output completion and ordered terminal reporting | 8b |
-| 8b | [agent #20](https://github.com/Egorarefjev/kladit-agent/pull/20) | Merged in dev, 8aeb133 | Scoped, bounded output listing | 8c |
-| 8c | [agent #21](https://github.com/Egorarefjev/kladit-agent/pull/21) | Merged in dev, 50121be | Scoped binary streaming and Range resume | 8d |
-| 8d | [agent #22](https://github.com/Egorarefjev/kladit-agent/pull/22) | Merged in dev, 82c42db | Local input allowlist and pinned read-only dataset mount | 8e |
-| 8e | [agent #23](https://github.com/Egorarefjev/kladit-agent/pull/23) | Merged in dev, fb114a1 | Local secret file allowlist and pinned read-only mounts | 8f |
-| 8f | [agent #24](https://github.com/Egorarefjev/kladit-agent/pull/24) | Merged in dev, 746fd24 | Durable CLI drain/resume and idle acknowledgement | 8g |
-| 8g | [agent #25](https://github.com/Egorarefjev/kladit-agent/pull/25) | Merged in dev, e3cb548 | Worker update/uninstall under a retained journal lease | Backend recovery/UI |
-| 8h/9a–9c | [app #67](https://github.com/Egorarefjev/kladit/pull/67), [#68](https://github.com/Egorarefjev/kladit/pull/68), [#69](https://github.com/Egorarefjev/kladit/pull/69), [#70](https://github.com/Egorarefjev/kladit/pull/70) | Merged in app dev, 5501d79 | Owner recovery, worker controls, create/status/cancel, logs and results | 9d |
-| 9d1 | [agent #26](https://github.com/Egorarefjev/kladit-agent/pull/26) | Pending review | Local runtime readiness replaces the fixed false advertisement; checks stay independent of local stop/timeout | 9d2: API/worker Docker integration |
-
-One PR at a time. Verify merges before continuing. After reviewing step 4, future scopes should be split into independently complete
-PRs before implementation where possible; no chain of unfinished dependent PRs.
-The next application PR updates its canonical progress table with this merged agent
-step. Step 9d is split before further implementation: 9d1 local runtime readiness;
-9d2 real API/worker Docker workflow with restarts, cancellation, logs and results;
-9d3 disposable NVIDIA/host-reboot verification and activation after successful checks.
-A merge publishes no release and installs nothing on user machines.
+Wire contracts: [Jobs sync](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md),
+[logs](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-logs.md),
+[results](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-results.md).
+This document describes the agent's local policy, execution, persistence and maintenance.
 
 ## Activation and current boundary
 
@@ -44,9 +17,11 @@ sudo sh scripts/worker-install.sh --allow-docker-worker
 ```
 
 The check changes nothing. Installation refuses an existing worker user, unit, policy
-or state. It refreshes the installed uninstaller from the bundle before activation,
-since binary-only updates retain old helpers. Only the worker unit gets Docker group
-membership. The static user has no login/home; systemd LoadCredential delivers a
+or state, including remnants of a failed installation. Resolve partial installations
+with their retained identity/data before retrying; do not delete the journal or account
+to bypass these checks. Installation takes the same binary-directory lock as update
+and removal, then refreshes the managed lifecycle helpers before activation. Only the
+worker unit gets Docker group membership. The static user has no login/home; systemd LoadCredential delivers a
 private token, never an argv/env bearer. Worker directories are 0700, files 0600.
 
 **This remains a disposable integration profile. Keep `JOBS_ENABLED=false`.**
@@ -60,10 +35,10 @@ continue while Docker `/info` is stalled. `--check` runs the same prerequisite p
 Readiness describes local prerequisites, not authorization to start or proof of GPU
 suitability. Backend feature flag and owner permission remain separate; every create
 and start still checks the current policy, assignment/ACK/start permit, resources and
-requested GPU. Do not enable Jobs until the remaining 9d2/9d3 integration checks pass.
-Cancellation/timeout, bounded durable logs, local completion, result reads, CLI drain
-and guarded maintenance are implemented in steps 6–8; backend recovery and UI are
-merged in application steps 8h/9a–9c.
+requested GPU. Activation requires end-to-end checks with the intended backend,
+real NVIDIA hardware and host reboot/recovery. Native CPU Docker tests and mocked
+GPU queries cover only part of that boundary. Cancellation/timeout, durable logs,
+local completion, result reads, CLI drain and guarded maintenance are implemented.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
@@ -102,10 +77,10 @@ start. VRAM is a suitability check, not a quota. This cannot prevent another hos
 process taking the GPU after preflight; dedicate the worker. NVIDIA driver/runtime
 behavior still requires a real GPU integration host.
 
-Output storage remains the default local profile. Steps 8d/8e support allowlisted input IDs and secret refs; other
+Output storage remains the default local profile. Allowlisted input IDs and secret refs
+are supported; other
 storage IDs and remote/delete-source destinations fail explicitly; they are never
-silently ignored or translated into arbitrary host paths. Remaining local resource
-and lifecycle gates must be completed before exposing their UI. Public digest-pinned
+silently ignored or translated into arbitrary host paths. Public digest-pinned
 images only; no registry credentials or host shell. Images with Docker VOLUME metadata
 are rejected rather than adding implicit writable volumes.
 
@@ -149,13 +124,16 @@ After restart or a lost create/start response, inspect before any new sync/start
   must precede terminal reporting and the ACK that releases the slot.
 
 An unacknowledged event is replayed unchanged. Durable terminal tombstones survive
-restarts and redelivery. Step 3 terminal journal records are still readable. Files
+restarts and redelivery. Earlier preparation-only terminal journal records are still readable. Files
 use an os.Root anchor, no-follow/private regular checks, exclusive retained flock,
-file fsync, atomic rename and directory fsync. Missing/corrupt state never invents
+file fsync, atomic rename and directory fsync. Each JSON record is capped at 256 KiB,
+including the bounded wire spec, local bindings, runtime metadata and pending log chunk.
+HTML escaping is disabled for these private JSON files; wire/policy limits are unchanged.
+Missing/corrupt state never invents
 a new generation. History is bounded to 1024 tombstones; no automatic state wipe.
-Update/uninstall require completed drain and a retained maintenance lease (8g).
+Update/uninstall require completed drain and a retained maintenance lease.
 
-## Cancellation and runtime timeout (6a)
+## Cancellation and runtime timeout
 
 One supervisor loop owns the journal. A single bounded HTTP sync runs separately;
 local Docker observations continue every second with a two-second request budget,
@@ -170,16 +148,16 @@ A successful signal response is not exit proof: inspect must observe an exit bef
 terminal status. An absent container after start intent remains unknown/reserved.
 An exit observed before stop begins wins over a late cancel. Pending lifecycle reports
 remain byte-for-byte stable until ACK; durable exit evidence waits locally, then
-running/finalizing/terminal reports advance in order. Natural exits proceed through finalizing and local completion (8a). Stopped
+running/finalizing/terminal reports advance in order. Natural exits proceed through finalizing and local completion. Stopped
 containers/output are kept.
 
 Stopping the supervisor itself releases the journal lock and preserves its state;
 it does not kill a workload merely for a service restart. Local timeout needs a running
 supervisor and responsive Docker: this is not a host-independent execution guarantee.
 
-## Bounded log delivery (6b)
+## Bounded log delivery
 
-Requires application step 5 / migration 014, already merged into application dev.
+Requires the compatible application log API and its database migration.
 The separate machine-authenticated `/api/v1/agent/jobs/logs` contract is
 [job-logs.md](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-logs.md).
 One sequence combines stdout/stderr; raw bytes (including NUL and partial UTF-8)
@@ -219,7 +197,7 @@ rotate before a first cursor exists, without exposing a loss counter. Those loss
 cannot be proved by this API; this is not a lossless audit log. Observed cursor
 losses are always marked. Local completion is described below; file streaming is described below.
 
-## Local output completion (8a)
+## Local output completion
 
 After durable, identity-checked Docker exit evidence, synchronize regular files and
 then directories bottom-up, including the private output's ancestors. Traversal is
@@ -245,9 +223,9 @@ after compute has stopped and outside Docker observation deadlines. This relies 
 filesystem/device fsync guarantees and a dedicated host with no external output writers;
 it is not an immutable snapshot or protection against a compromised host.
 
-## Output listing (8b)
+## Output listing
 
-Advertise `jobs.results.read.v1` and `jobs.results.stream.v1` (8c).
+Advertise `jobs.results.read.v1` and `jobs.results.stream.v1`.
 At most two scoped listing commands arrive in sync. The supervisor validates their
 attempt/job/spec/generation against current state or a durable tombstone and requires
 observed exit. At most two independent tasks enumerate or stream and reply, without holding the
@@ -272,7 +250,7 @@ checks; a directory change rejects the cursor as RESULT_CHANGED. This is bounded
 memory pagination, not a sorted immutable snapshot; very large prefixes can exceed
 the enumeration budget. Listing/transfer failure does not alter the compute result.
 
-## Binary download and resume (8c)
+## Binary download and resume
 
 File commands use the same attempt/history bindings and anchored no-follow opens as
 listing. Only regular, single-link files with the requested metadata version qualify.
@@ -299,7 +277,7 @@ Resume uses a new owner request with the same file version and a fresh Range. Re
 errors do not rewrite compute outcomes; only machine 401 triggers local revocation.
 A successful API upload ACK confirms relay completion, not durable browser storage.
 
-## Local input datasets (8d)
+## Local input datasets
 
 Optional worker policy `inputs` maps at most 32 IDs to absolute, normalized directory
 paths, for example `"inputs": {"training": "/srv/kladit-datasets/training"}`. IDs use
@@ -329,7 +307,7 @@ are not a filesystem snapshot or protection against an adversarial host/root dae
 Only directories intentionally classified as task data belong in this allowlist.
 Other storage IDs remain explicitly unsupported; secret files are described below.
 
-## Local secret files (8e)
+## Local secret files
 
 Optional policy `secrets` maps at most 32 IDs to absolute normalized file paths, e.g.
 `"secrets": {"api-key": "/srv/kladit-secrets/api-key"}`. Omitted/empty mapping grants
@@ -362,7 +340,7 @@ enter generated env/argv, reports or the journal. Workloads themselves can print
 copy secrets into output; there is no promise of automatic log/result redaction or
 secure erasure. Source files are retained. Nondefault storage and backend re-enrollment reconciliation stay pending.
 
-## Durable CLI drain and resume (8f)
+## Durable CLI drain and resume
 
 `worker --drain` persists a requested latch under the existing exclusive journal lock
 before network/start operations. Normal restarts preserve it. New assignments are
@@ -404,7 +382,7 @@ state-file editing, source deletion, token/generation replacement or force recov
 Shared-binary scripts use the guarded maintenance protocol below; backend generation
 replacement and interrupted host-operation reconciliation remain a separate step.
 
-## Guarded update and removal (8g)
+## Guarded update and removal
 
 Root update/uninstall scripts share the binary-directory flock (FD 9), then acquire
 journal .lock on FD 8. The inherited descriptor is checked by the new binary's internal
@@ -432,8 +410,9 @@ the completed-drain lease. It disables/removes the worker unit, shared binary/he
 and machine token. Even --purge retains worker journal/results, worker policy, custom
 overrides and the static UID; it never deletes input/secret/storage roots. Reinstalling
 or reassociating that retained worker is blocked pending explicit generation/ownership
-reconciliation. Do not erase its state/account to bypass the installer. Old installed
-uninstallers remain conservative; use the new bundle updater to refresh them first.
+reconciliation. Do not erase its state/account to bypass the installer. If the installed
+uninstaller predates worker support, use a trusted new bundle's updater after drain
+to refresh the helpers before removal.
 
 ## Code and verification
 
@@ -456,4 +435,4 @@ specs always require a digest. No tests use the user's connected servers.
 Local restricted environments may deny Unix sockets: those tests remain enabled in
 native CI, not skipped/weakened. Docker CPU tests and NVIDIA command fixtures do not
 prove GPU isolation, every power-loss filesystem case or host-reboot behavior. These
-remain explicit integration boundaries for subsequent lifecycle/activation work.
+remain explicit activation checks; passing CI alone does not certify a production GPU rollout.

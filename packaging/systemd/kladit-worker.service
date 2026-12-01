@@ -1,5 +1,5 @@
 [Unit]
-Description=Kladit opt-in Docker worker foundation
+Description=Kladit opt-in Docker worker
 Wants=network-online.target
 After=network-online.target docker.service
 
