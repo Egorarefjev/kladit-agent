@@ -120,3 +120,38 @@ Baseline Go 1.25.0 race run: CLI, connection, metrics and policy passed. Worker 
 requiring Unix sockets fail with `socket: operation not permitted` in this executor;
 not a product failure, not skipped or claimed passed. No Docker/systemd available.
 Next: execution and journal scenarios, transport contracts and result/log tests.
+
+## Execution, security, resources and architecture blocks
+
+Reviewed every changed Go source and its tests: connection jobs/logs/results;
+worker policy; journal/state/spec; supervisor/runner/control/drain/maintenance;
+Docker/preflight/profile/GPU; inputs/secrets; logs/completion/listing/streaming;
+CLI/default credentials and shared host memory metrics. Also read existing TLS,
+enrollment/config/token, metrics collection/policy and lifecycle callers.
+Read-only application contract reference: dev `067ad64cd7b3f5a75a1963e02f0438b70fc25f10`,
+job-sync/event/spec and scoped result metadata/grant/stream routes; setup/removal
+callers checked only for agent script compatibility. No application changes/review.
+
+Confirmed P1: a valid <16 KiB wire spec containing HTML characters expands beyond
+64 KiB with Go JSON escaping. Independent P1: permitted long secret bindings plus
+one unacknowledged 8 KiB log chunk exceed 64 KiB. Original code fails both regression
+cases before restart. Journal now uses non-HTML JSON encoding and a shared 256 KiB
+read/write bound covering wire spec + policy bindings + spool + runtime metadata.
+Existing private-file/flock/atomic rename/fsync guarantees and old records retained.
+Targeted race tests passed for journal, completion, result reads/streaming, policy,
+GPU fixtures, input/secret bindings and rejection replay, drain/maintenance, canonical
+spec, log parsing/bounds and supervisor cases not requiring Unix sockets (14.95s).
+New realistic long-path regression rerun pending. No unsafe live-host operations.
+
+No further confirmed transition, duplicate-start, credential leak or ownership defect
+found. Kept separate log/event sequences, exact unacknowledged replay, durable exit/
+completion, start-intent barrier, fail-closed unknown, TERM/KILL and lease fencing.
+No speculative HTTP/persistence abstraction or test deletions: transport lifecycles,
+response bounds and security/recovery guarantees differ despite similar code.
+Output/log retention and generation retirement remain operator-controlled; no cleanup
+of arbitrary Docker objects, datasets, secrets, results or journals was added.
+
+CI on `3725286e200be36afd9dae14b2117a92d20207be`: race/vet/native Docker and bundles
+passed; disposable systemd install/update/remove stage still running at last check.
+Next: commit journal fix; remove obsolete development progress from operational
+worker docs, correct stale readiness/installation wording; final build/CI on final SHA.

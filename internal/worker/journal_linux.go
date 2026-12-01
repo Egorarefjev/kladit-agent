@@ -15,6 +15,11 @@ import (
 	"github.com/Egorarefjev/kladit-agent/internal/connection"
 )
 
+// A record holds a 16 KiB wire spec, bindings from a 64 KiB local policy,
+// runtime metadata and one base64-encoded 8 KiB log chunk. JSON escaping can
+// expand these independently; the transport/policy limits remain unchanged.
+const journalByteLimit = 256 << 10
+
 type journal struct {
 	drainLogBlocked bool
 	logQueue        []string
@@ -101,8 +106,8 @@ func (j *journal) readOwned(name string, value any, uid uint32) error {
 	if err = privateFileOwned(f, uid); err != nil {
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil || len(data) > 65536 {
+	data, err := io.ReadAll(io.LimitReader(f, journalByteLimit+1))
+	if err != nil || len(data) > journalByteLimit {
 		return fmt.Errorf("invalid worker journal size")
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -114,8 +119,12 @@ func (j *journal) readOwned(name string, value any, uid uint32) error {
 }
 
 func (j *journal) write(name string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil || len(data) > 65536 {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false) // This private JSON file is never embedded in HTML.
+	err := encoder.Encode(value)
+	data := encoded.Bytes()
+	if err != nil || len(data) > journalByteLimit {
 		return fmt.Errorf("worker journal exceeds its bound")
 	}
 	suffix := make([]byte, 12)
