@@ -11,7 +11,7 @@ import (
 )
 
 func TestCommandErrors(t *testing.T) {
-	for _, args := range [][]string{{"unknown"}, {"metrics", "extra"}, {"version", "extra"}, {"metrics", "--config", "unused"}} {
+	for _, args := range [][]string{{"unknown"}, {"metrics", "extra"}, {"version", "extra"}, {"metrics", "--config", "unused"}, {"worker", "--drain", "--resume"}, {"worker", "--check", "--drain"}, {"worker", "--maintenance-check", "--drain"}} {
 		var out, stderr bytes.Buffer
 		if code := run(context.Background(), args, &out, &stderr); code != 2 || out.Len() != 0 {
 			t.Fatalf("unexpected command result for %v", args)

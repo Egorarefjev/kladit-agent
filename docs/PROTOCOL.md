@@ -101,3 +101,14 @@ Content-Type: application/json
 Ручной и SSH-bootstrap используют один `scripts/bootstrap.sh` из собранного комплекта. SSH передаёт тот же enrollment через stdin, не меняя API и жизненный цикл. SSH-доставку организует backend Kladit с проверкой host key; отдельный SSH transport в агенте не нужен. Bearer identity не является proof-of-possession.
 
 Начиная с агента 0.4.0 каждая NVIDIA GPU передаёт опциональный `uuid` из `nvidia-smi`. Индекс не является устойчивой идентичностью. Без UUID доступна только live-телеметрия; backend не должен объединять историю разных карт по индексу. Остальные имена, единицы и частота snapshots не меняются.
+
+## Opt-in Docker worker
+
+A separate `worker` command/unit uses the application's outgoing Jobs sync v1 without
+changing metrics or enrollment responses. For an allowed, non-draining worker,
+`preflight_ok` now reflects the bounded local Docker/resource prerequisite check
+before each sync; failure, denied policy and drain advertise false. The check runs
+outside the local stop/timeout observer. It does not grant a start permit or replace
+per-job/GPU checks. Keep backend `JOBS_ENABLED=false` pending end-to-end Docker,
+NVIDIA and host-reboot verification. Local policy, private journal, execution/logs/
+results/maintenance contracts: [WORKER.md](WORKER.md).
