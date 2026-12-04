@@ -42,6 +42,21 @@ func TestAMDDeviceMetricsAndMissingSensors(t *testing.T) {
 	if gpu.UUID != "AMD-0123456789abcdef" || gpu.Name != "AMD GPU (1002:744c)" || gpu.UtilizationPercent == nil || *gpu.UtilizationPercent != 27 || gpu.VRAMTotalBytes == nil || *gpu.VRAMTotalBytes != 8589934592 || gpu.VRAMUsedBytes == nil || *gpu.VRAMUsedBytes != 1073741824 || gpu.TemperatureCelsius == nil || *gpu.TemperatureCelsius != 42 {
 		t.Fatalf("unexpected metrics: %+v", gpu)
 	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for n, script := range []string{"#!/bin/sh\nexit 1\n", "#!/bin/sh\nprintf 'GPU-test, 0, NVIDIA fixture, 0, 1024, 0, 30\\n'\n"} {
+		if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		mixed := readGPUs(context.Background(), root)
+		if len(mixed) != n+1 {
+			t.Fatalf("mixed GPU count = %d; want %d", len(mixed), n+1)
+		}
+		last := mixed[len(mixed)-1]
+		if last.UUID != gpu.UUID || last.Index != uint64(len(mixed)-1) {
+			t.Fatal("AMD lost when NVIDIA failed, or mixed-vendor indexes collided")
+		}
+	}
 	write("product_name", "AMD Instinct")
 	write("unique_id", "0")
 	write("gpu_busy_percent", "101")

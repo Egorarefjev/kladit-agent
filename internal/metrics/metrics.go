@@ -77,19 +77,7 @@ func Collect(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read root filesystem /: %w", err)
 	}
-	gpus := readNvidiaGPUs(ctx)
-	nextGPUIndex := uint64(0)
-	for _, gpu := range gpus {
-		nextGPUIndex = max(nextGPUIndex, gpu.Index+1)
-	}
-	for _, gpu := range readAMDGPUs(ctx, "/sys/class/drm") {
-		if nextGPUIndex > maxSafeInteger {
-			break
-		}
-		gpu.Index = nextGPUIndex
-		nextGPUIndex++
-		gpus = append(gpus, gpu)
-	}
+	gpus := readGPUs(ctx, "/sys/class/drm")
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
@@ -177,4 +165,21 @@ func ReadMemory() (uint64, uint64, error) {
 		return 0, 0, err
 	}
 	return parseMemory(string(data))
+}
+
+func readGPUs(ctx context.Context, drmRoot string) []GPU {
+	gpus := readNvidiaGPUs(ctx)
+	nextGPUIndex := uint64(0)
+	for _, gpu := range gpus {
+		nextGPUIndex = max(nextGPUIndex, gpu.Index+1)
+	}
+	for _, gpu := range readAMDGPUs(ctx, drmRoot) {
+		if nextGPUIndex > maxSafeInteger {
+			break
+		}
+		gpu.Index = nextGPUIndex
+		nextGPUIndex++
+		gpus = append(gpus, gpu)
+	}
+	return gpus
 }
