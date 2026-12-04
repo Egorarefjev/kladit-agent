@@ -4,4 +4,4 @@ package metrics
 
 import "context"
 
-func readAMDGPUs(context.Context, string) []GPU { return []GPU{} }
+func AMDGPUs(context.Context, string) []GPU { return []GPU{} }

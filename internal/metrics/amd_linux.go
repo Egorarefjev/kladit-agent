@@ -15,7 +15,7 @@ var drmCard = regexp.MustCompile(`^card[0-9]+$`)
 
 // Read only amdgpu sysfs attributes. Missing counters stay null; neither ROCm
 // nor access to the GPU device nodes is required for this host telemetry.
-func readAMDGPUs(ctx context.Context, root string) []GPU {
+func AMDGPUs(ctx context.Context, root string) []GPU {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return []GPU{}

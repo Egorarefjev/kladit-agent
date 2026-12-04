@@ -20,7 +20,7 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	}
 	visible := "void"
 	cuda := ""
-	if s.GPUUUID != nil {
+	if s.GPUUUID != nil && !strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		visible = *s.GPUUUID
 		cuda = "0"
 	}
@@ -47,8 +47,16 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	for _, secret := range r.Runtime.Secrets {
 		h.Mounts = append(h.Mounts, mount{Type: "bind", Source: secret.Source, Target: "/run/secrets/" + secret.ID, ReadOnly: true, BindOptions: bindOptions{Propagation: "rprivate", NonRecursive: true}})
 	}
-	if s.GPUUUID != nil {
+	if s.GPUUUID != nil && !strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		h.DeviceRequests = []deviceRequest{{Driver: "nvidia", DeviceIDs: []string{*s.GPUUUID}, Capabilities: [][]string{{"gpu"}}}}
+	}
+	if a := r.Runtime.AMD; a != nil {
+		h.Devices = []deviceMapping{{"/dev/kfd", "/dev/kfd", "rw"}, {a.RenderNode, a.RenderNode, "rw"}}
+		h.GroupAdd = []string{strconv.FormatUint(uint64(a.KFD.GID), 10)}
+		if a.Render.GID != a.KFD.GID {
+			h.GroupAdd = append(h.GroupAdd, strconv.FormatUint(uint64(a.Render.GID), 10))
+		}
+		config.Env = append(config.Env, "ROCR_VISIBLE_DEVICES=0", "HIP_VISIBLE_DEVICES=0", "GPU_DEVICE_ORDINAL=0", "AMD_VISIBLE_DEVICES=0")
 	}
 	h.LogConfig.Type = "local"
 	h.LogConfig.Config = map[string]string{"max-size": "10m", "max-file": "1", "compress": "false", "mode": "non-blocking", "max-buffer-size": "1m"}
@@ -60,7 +68,10 @@ func matchesProfile(c *containerInfo, want containerConfig) bool {
 	if h.Privileged != w.Privileged || h.AutoRemove != w.AutoRemove || h.RestartPolicy.Name != w.RestartPolicy.Name || h.ReadonlyRootfs != w.ReadonlyRootfs || h.PidMode != w.PidMode || h.IpcMode != w.IpcMode || h.NetworkMode != w.NetworkMode || h.CPUPeriod != w.CPUPeriod || h.CPUQuota != w.CPUQuota || h.Memory != w.Memory || h.MemorySwap != w.MemorySwap || h.PidsLimit != w.PidsLimit || h.ShmSize != w.ShmSize {
 		return false
 	}
-	if len(h.CapAdd) != 0 || len(h.DeviceCgroupRules) != 0 || len(h.Devices) != 0 || len(h.Binds) != 0 || len(h.PortBindings) != 0 || h.PublishAllPorts || len(h.VolumesFrom) != 0 {
+	if len(h.CapAdd) != 0 || len(h.DeviceCgroupRules) != 0 || len(h.Binds) != 0 || len(h.PortBindings) != 0 || h.PublishAllPorts || len(h.VolumesFrom) != 0 {
+		return false
+	}
+	if !slices.Equal(h.Devices, w.Devices) || !slices.Equal(h.GroupAdd, w.GroupAdd) {
 		return false
 	}
 	if len(h.Tmpfs) != 1 || h.Tmpfs["/tmp"] != w.Tmpfs["/tmp"] || h.LogConfig.Type != w.LogConfig.Type {

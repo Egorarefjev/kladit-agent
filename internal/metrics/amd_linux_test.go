@@ -32,7 +32,7 @@ func TestAMDDeviceMetricsAndMissingSensors(t *testing.T) {
 	}
 	read := func() GPU {
 		t.Helper()
-		gpus := readAMDGPUs(context.Background(), root)
+		gpus := AMDGPUs(context.Background(), root)
 		if len(gpus) != 1 {
 			t.Fatalf("GPU count = %d", len(gpus))
 		}
@@ -77,17 +77,17 @@ func TestAMDDeviceMetricsAndMissingSensors(t *testing.T) {
 	if err := os.Symlink(device, filepath.Join(root, "card4", "device")); err != nil {
 		t.Fatal(err)
 	}
-	duplicates := readAMDGPUs(context.Background(), root)
+	duplicates := AMDGPUs(context.Background(), root)
 	if len(duplicates) != 2 || duplicates[0].UUID != "" || duplicates[1].UUID != "" {
 		t.Fatal("ambiguous identities would merge two cards' history")
 	}
 	write("vendor", "0x8086")
-	if len(readAMDGPUs(context.Background(), root)) != 0 {
+	if len(AMDGPUs(context.Background(), root)) != 0 {
 		t.Fatal("non-AMD card accepted")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if len(readAMDGPUs(ctx, root)) != 0 || len(readAMDGPUs(context.Background(), filepath.Join(root, "missing"))) != 0 {
+	if len(AMDGPUs(ctx, root)) != 0 || len(AMDGPUs(context.Background(), filepath.Join(root, "missing"))) != 0 {
 		t.Fatal("cancelled or missing sysfs query returned a device")
 	}
 }

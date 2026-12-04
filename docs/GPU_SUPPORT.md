@@ -29,10 +29,11 @@ Source: https://docs.kernel.org/gpu/amdgpu/driver-misc.html
 
 ## AMD execution
 
-The AMD release also requires:
+The implementation requires:
 
 - Explicit local GPU allowlisting and a distinct advertised AMD execution
   capability; backend and UI must not dispatch AMD jobs to legacy workers.
+- AMD-SMI library 27.0.0+ on the worker PATH for trustworthy cross-user process checks.
 - ROCm-compatible host driver and workload image. Do not promise support for
   every AMD model simply because sysfs monitoring is available.
 - Fresh checks of the selected hardware identity, VRAM, utilization and active

@@ -45,7 +45,7 @@ User-Agent: kladit-agent/<version>
 
 `disk` описывает файловую систему `/`. Занятый объём равен общему минус все свободные блоки, а доступный учитывает блоки, зарезервированные файловой системой. Поэтому `used_bytes + available_bytes` может быть меньше `total_bytes`. Ошибка чтения `/` завершает текущий сбор с ошибкой.
 
-`gpus` содержит все GPU из одного запроса `nvidia-smi` в CSV. Индексы относятся к текущему порядку NVIDIA. Необязательное поле `uuid` содержит NVIDIA UUID (`GPU-…`), сохраняющий идентичность физической GPU при изменении индекса и перезагрузке. Новый агент запрашивает `uuid` в том же CSV-вызове. Backend принимает старые снимки без UUID, но не использует индекс как устойчивый ключ истории или температурных инцидентов. VRAM переводится из MiB в байты. Недоступное числовое показание передаётся как `null`. При отсутствии GPU или утилиты, таймауте, отказе драйвера, выводе свыше 64 KiB или некорректном CSV передаётся `[]`. Каждый NVIDIA-запрос ограничен двумя секундами; отмена сбора через context прерывает весь снимок. Остальные метрики отправляются как обычно.
+`gpus` содержит NVIDIA GPU из одного запроса `nvidia-smi` в CSV и AMD GPU из amdgpu sysfs. Индексы относятся к текущему порядку NVIDIA. Необязательное поле `uuid` содержит NVIDIA UUID (`GPU-…`), сохраняющий идентичность физической GPU при изменении индекса и перезагрузке. Новый агент запрашивает `uuid` в том же CSV-вызове. Backend принимает старые снимки без UUID, но не использует индекс как устойчивый ключ истории или температурных инцидентов. VRAM переводится из MiB в байты. Недоступное числовое показание передаётся как `null`. При отсутствии NVIDIA/утилиты, таймауте, отказе драйвера, выводе свыше 64 KiB или некорректном CSV пропускаются NVIDIA GPU; AMD собираются независимо. Если карт нет, передаётся `[]`. Каждый NVIDIA-запрос ограничен двумя секундами; отмена сбора через context прерывает весь снимок. Остальные метрики отправляются как обычно.
 
 Агенты до 0.3.0 могут присылать снимок без `disk` и `gpus`. Перед подключением 0.3.0 обновите backend до версии, принимающей эти поля.
 
@@ -112,3 +112,22 @@ outside the local stop/timeout observer. It does not grant a start permit or rep
 per-job/GPU checks. Enable execution only after checking the intended backend, Docker, NVIDIA hardware
 and host-reboot recovery. Local policy, private journal, execution/logs/
 results/maintenance contracts: [WORKER.md](WORKER.md).
+
+## AMD and attempt telemetry extension
+
+AMD snapshots retain the existing GPU shape and use `AMD-<16 lowercase hex>`
+from a nonzero unambiguous amdgpu hardware `unique_id`; missing identity is omitted.
+NVIDIA indexes remain unchanged; appended AMD indexes are distinct within a
+snapshot. Sysfs VRAM is already bytes, temperature is converted from millidegrees.
+Missing sensors remain null. Deploy the compatible backend before the agent.
+
+`jobs.gpu.amd.v1` is required for AMD create/start permits. For optional per-attempt
+samples, `jobs.telemetry.v1` receives `telemetry_enabled: true` in sync; older
+backends receive no new telemetry field. A sample carries `attempt_id`, `spec_hash`,
+`assignment_token`, full `container_id`, UTC `collected_at`, nullable
+`cpu_usage_cores`, `memory_used_bytes`, `memory_limit_bytes`. It is bound to the
+authenticated server and generation, and only accepted for that running attempt.
+The assignment token is transport authentication, not owner-visible telemetry.
+Best-effort samples neither advance lifecycle sequence nor change ACK handling.
+Stale, reordered and invalidly bound samples are ignored. See
+[GPU support](GPU_SUPPORT.md) for semantics and release verification.

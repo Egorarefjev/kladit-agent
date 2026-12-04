@@ -98,15 +98,10 @@ func parseWorker(data []byte) (Worker, error) {
 	}
 	seen := make(map[string]bool)
 	for _, id := range p.GPUs {
-		if len(id) < 5 || len(id) > 96 || !strings.HasPrefix(id, "GPU-") || seen[id] {
+		if !ValidGPUIdentity(id) || seen[id] {
 			return Worker{}, fmt.Errorf("invalid GPU policy")
 		}
 		seen[id] = true
-		for _, c := range id {
-			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-				return Worker{}, fmt.Errorf("invalid GPU policy")
-			}
-		}
 	}
 	return p, nil
 }
@@ -119,4 +114,28 @@ var resourceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 func ValidResourceID(id string) bool { return resourceID.MatchString(id) }
 func ValidInputPath(path string) bool {
 	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsRune(path, 0)
+}
+
+// ValidGPUIdentity accepts existing NVIDIA identities and canonical AMD hardware IDs.
+func ValidGPUIdentity(id string) bool {
+	if strings.HasPrefix(id, "AMD-") {
+		if len(id) != 20 || id == "AMD-0000000000000000" {
+			return false
+		}
+		for _, c := range id[4:] {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return false
+			}
+		}
+		return true
+	}
+	if len(id) < 5 || len(id) > 96 || !strings.HasPrefix(id, "GPU-") {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }

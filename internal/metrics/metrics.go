@@ -173,7 +173,7 @@ func readGPUs(ctx context.Context, drmRoot string) []GPU {
 	for _, gpu := range gpus {
 		nextGPUIndex = max(nextGPUIndex, gpu.Index+1)
 	}
-	for _, gpu := range readAMDGPUs(ctx, drmRoot) {
+	for _, gpu := range AMDGPUs(ctx, drmRoot) {
 		if nextGPUIndex > maxSafeInteger {
 			break
 		}
