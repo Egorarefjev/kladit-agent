@@ -138,17 +138,24 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 	return selected, nil
 }
 func validAMDSelection(r *record) bool {
-	var s jobSpec
+	a := r.Runtime.AMD
+	// Rejected specifications must remain replayable before any container exists.
+	if a == nil && r.Runtime.ContainerID == "" {
+		return true
+	}
+	var s struct {
+		GPUUUID *string `json:"gpu_uuid"`
+	}
 	if json.Unmarshal(r.Assignment.Spec, &s) != nil {
 		return false
 	}
-	a := r.Runtime.AMD
 	amd := s.GPUUUID != nil && strings.HasPrefix(*s.GPUUUID, "AMD-")
 	if a != nil {
 		return amd && a.UUID == *s.GPUUUID && a.valid()
 	}
-	return !amd || (r.Runtime.Phase == "preparing" && r.Runtime.ContainerID == "") || (terminalState(r.Report.Event.State) && r.Runtime.ContainerID == "") || r.Runtime.Phase == "stopped_before_start"
+	return !amd
 }
+
 func (j *journal) selectAMD(ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		return nil
