@@ -30,19 +30,30 @@ func TestDiskUsage(t *testing.T) {
 func TestCollectWhenNvidiaQueryFails(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	if err := os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	for _, script := range []string{
+		"#!/bin/sh\nexit 1\n",
+		`#!/bin/sh
+i=0
+while [ "$i" -lt 2048 ]; do
+    printf 'GPU-test-%s, %s, NVIDIA A100, 25, 40960, 1024, 42\n' "$i" "$i"
+    i=$((i+1))
+done
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
 
-	snapshot, err := Collect(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snapshot.CPUUsagePercent < 0 || snapshot.CPUUsagePercent > 100 ||
-		snapshot.MemoryTotalBytes == 0 || snapshot.Disk.TotalBytes == 0 || snapshot.UptimeSeconds <= 0 {
-		t.Fatalf("missing host metrics: %+v", snapshot)
-	}
-	if gpus, err := json.Marshal(snapshot.GPUs); err != nil || string(gpus) != "[]" {
-		t.Fatalf("gpus = %s, %v; want []", gpus, err)
+		snapshot, err := Collect(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.CPUUsagePercent < 0 || snapshot.CPUUsagePercent > 100 ||
+			snapshot.MemoryTotalBytes == 0 || snapshot.Disk.TotalBytes == 0 || snapshot.UptimeSeconds <= 0 {
+			t.Fatalf("missing host metrics: %+v", snapshot)
+		}
+		if gpus, err := json.Marshal(snapshot.GPUs); err != nil || string(gpus) != "[]" {
+			t.Fatalf("unexpected GPU count %d, %v; want []", len(snapshot.GPUs), err)
+		}
 	}
 }
