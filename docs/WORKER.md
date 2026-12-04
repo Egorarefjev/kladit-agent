@@ -1,11 +1,13 @@
-# Opt-in Docker worker
+# Docker worker reference
 
 Wire contracts: [Jobs sync](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-sync.md),
 [logs](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-logs.md),
 [results](https://github.com/Egorarefjev/kladit/blob/dev/docs/job-results.md).
-This document describes the agent's local policy, execution, persistence and maintenance.
+Reference for local policy, execution, persistence and maintenance. Start with
+[installation and diagnostics](../README.md); these details are for advanced
+configuration and integration.
 
-## Activation and current boundary
+## Installation and requirements
 
 `kladit-agent worker` is a separate long-lived systemd unit. Existing metrics policy,
 oneshot timer, enrollment and metrics 204 do not change. The normal installer grants
@@ -24,13 +26,15 @@ and removal, then refreshes the managed lifecycle helpers before activation. Onl
 worker unit gets Docker group membership. The static user has no login/home; systemd LoadCredential delivers a
 private token, never an argv/env bearer. Worker directories are 0700, files 0600.
 
-**This remains a disposable integration profile. Keep `JOBS_ENABLED=false`.**
+Enable execution only for trusted workloads after checking the intended backend
+and host. Backend `JOBS_ENABLED` and owner enablement are independent of installation.
 Before each sync, an allowed, non-draining worker now advertises the result of the
 existing read-only runtime preflight: Docker access, supported rootful Linux/cgroup
 limits and local free-memory/disk thresholds. Denied/draining workers advertise false.
 A runtime failure resets readiness on the next sync; success is not cached.
 The five-second probe runs in the bounded sync task, so local stop/timeout observations
-continue while Docker `/info` is stalled. `--check` runs the same prerequisite probe.
+continue while Docker `/info` is stalled. The CLI `worker --check` runs the runtime
+probe; the installer's `--check` only checks installation prerequisites.
 
 Readiness describes local prerequisites, not authorization to start or proof of GPU
 suitability. Backend feature flag and owner permission remain separate; every create
@@ -338,7 +342,8 @@ Docker gets only the requested files at `/run/secrets/<id>:ro`, rprivate/nonrecu
 Profile reconciliation validates every mount against persisted bindings. Values never
 enter generated env/argv, reports or the journal. Workloads themselves can print or
 copy secrets into output; there is no promise of automatic log/result redaction or
-secure erasure. Source files are retained. Nondefault storage and backend re-enrollment reconciliation stay pending.
+secure erasure. Source files are retained. Nondefault storage is unsupported; retained worker identity still requires
+explicit reconciliation before re-enrollment.
 
 ## Durable CLI drain and resume
 
@@ -414,25 +419,9 @@ reconciliation. Do not erase its state/account to bypass the installer. If the i
 uninstaller predates worker support, use a trusted new bundle's updater after drain
 to refresh the helpers before removal.
 
-## Code and verification
+## Verification limits
 
-One internal worker package: supervisor in worker_linux.go; assignment/ACK transitions
-in state_linux.go; persistence in journal_linux.go; spec/hash validation in spec_linux.go;
-Docker HTTP in docker_linux.go, the shared profile builder/validator in
-container_profile_linux.go, reconciliation in runner_linux.go; local stop/exit transitions in control_linux.go; bounded spool/collection in logs_linux.go; output durability/terminal validation in
-completion_linux.go; local NVIDIA
-preflight in gpu_linux.go. No service/repository abstractions or dependencies added. Read-only preflight reuses
-the same Unix HTTP client with its own five-second deadline and bounded response.
-
-Tests inject lost create/start replies, restart journals between observations, reject
-foreign/missing/created-after-intent containers, preserve pending events and test the
-actual container profile/spec boundary. Native CI runs the complete race/vet suite,
-starts a real digest-resolved busybox container, checks exit/output, binary stdout/stderr and TERM-ignoring workload escalation, and retains the
-existing systemd install/restart/credentials/legacy helper/update/remove checks.
-The native image tag is resolved to an immutable digest for the test only; production
-specs always require a digest. No tests use the user's connected servers.
-
-Local restricted environments may deny Unix sockets: those tests remain enabled in
-native CI, not skipped/weakened. Docker CPU tests and NVIDIA command fixtures do not
-prove GPU isolation, every power-loss filesystem case or host-reboot behavior. These
-remain explicit activation checks; passing CI alone does not certify a production GPU rollout.
+Before enabling production workloads, verify the intended backend, NVIDIA hardware
+and host reboot/recovery. CPU Docker tests and NVIDIA fixtures do not establish GPU
+isolation or every power-loss filesystem case. Development and CI checks are
+documented in [DEVELOPMENT.md](DEVELOPMENT.md#проверки).

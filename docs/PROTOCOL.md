@@ -49,7 +49,7 @@ User-Agent: kladit-agent/<version>
 
 Агенты до 0.3.0 могут присылать снимок без `disk` и `gpus`. Перед подключением 0.3.0 обновите backend до версии, принимающей эти поля.
 
-Перед развёртыванием агента с UUID сначала обновите backend: старые backend со строгой схемой отклонят неизвестное поле. Версия протокола остаётся 1. Изменение исходников не публикует релиз и не обновляет установленные бинарники.
+Перед развёртыванием агента с UUID проверьте совместимость backend: старые строгие схемы могут отклонять это поле. Версия протокола остаётся 1.
 
 Для истории backend принимает в обработку snapshots не старше 90 секунд и не более чем на 30 секунд в будущем; часы машины должны быть синхронизированы. Повторный/более старый `collected_at` подтверждается без повторной обработки и не продлевает свежесть. `collected_at` должен монотонно увеличиваться между измерениями.
 
@@ -67,14 +67,14 @@ User-Agent: kladit-agent/<version>
 
 Основной сценарий начинается в кабинете: пользователь выбирает сервер и разрешения. Backend создаёт короткоживущую одноразовую заявку установки, привязанную к пользователю и серверу. Один установочный комплект запускается либо через SSH после проверки host key, либо вручную владельцем.
 
-Enrollment обменивает одноразовую заявку на machine credentials; установщик не должен получать общий секрет backend или сохранять пароль аккаунта. Одноразовые коды нельзя использовать как постоянный токен метрик. Приватный ключ для будущей proof-of-possession identity генерируется на самой машине.
+Enrollment обменивает одноразовую заявку на machine credentials; установщик не должен получать общий секрет backend или сохранять пароль аккаунта. Одноразовые коды нельзя использовать как постоянный токен метрик. Текущая идентификация использует bearer-токен машины.
 
 Установщик поддерживает enrollment и прежний режим готового machine-токена из файла. mTLS пока не реализован. Установку и удаление по SSH из кабинета выполняет backend Kladit; сам агент не принимает SSH-подключения. Долгоживущий bearer-токен, украденный с машины, позволяет отправлять метрики от её имени до отзыва; текущий transport не является proof-of-possession identity.
 
 
 ## Enrollment v1
 
-Backend Kladit принимает метрики и machine credentials после PR #15. Enrollment заменяет ручную передачу постоянного токена пользователю.
+Enrollment заменяет ручную передачу постоянного токена пользователю.
 
 Владелец вызывает `POST /api/v1/servers/:id/agent-enrollment` с пользовательской сессией. Ответ 201: `{installCommand, expiresAt}`. Команда содержит одноразовый секрет и действительна 10 минут. Новая заявка отменяет предыдущую незавершённую; действующий агент работает до успешного обмена. `DELETE` этого маршрута отменяет только заявку. Отзыв агента отменяет также незавершённый enrollment; удаление сервера удаляет обе записи.
 
@@ -109,6 +109,6 @@ changing metrics or enrollment responses. For an allowed, non-draining worker,
 `preflight_ok` now reflects the bounded local Docker/resource prerequisite check
 before each sync; failure, denied policy and drain advertise false. The check runs
 outside the local stop/timeout observer. It does not grant a start permit or replace
-per-job/GPU checks. Keep backend `JOBS_ENABLED=false` pending end-to-end Docker,
-NVIDIA and host-reboot verification. Local policy, private journal, execution/logs/
+per-job/GPU checks. Enable execution only after checking the intended backend, Docker, NVIDIA hardware
+and host-reboot recovery. Local policy, private journal, execution/logs/
 results/maintenance contracts: [WORKER.md](WORKER.md).
