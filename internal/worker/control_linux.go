@@ -137,7 +137,8 @@ func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo
 	return nil // Lost replies can repeat a stop signal; they can never repeat start.
 }
 
-// advanceExit respects the one-unacknowledged-event rule, including while offline.
+// advanceExit alone reports durable exit evidence recorded by enforce, including
+// after restart or while offline. Each transition waits for the previous event ACK.
 func (j *journal) advanceExit() (bool, error) {
 	r := j.state.Current
 	if r == nil || r.Runtime == nil {
@@ -165,8 +166,6 @@ func (j *journal) advanceExit() (bool, error) {
 			c.State.OOMKilled = run.Exit.OOMKilled
 			return true, j.emit("finalizing", run.StopReason, c)
 		}
-	}
-	if run.Exit != nil {
 		if run.Completion == nil {
 			return true, nil
 		}

@@ -174,10 +174,6 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			run.Phase = "running"
 			return j.emit("running", "", nil)
 		}
-		if c.State.Status == "exited" {
-			run.Phase = "exited"
-			return j.emit("finalizing", "", c)
-		}
 		return nil
 	}
 	if !r.Acked || run.StopReason != "" || run.DesiredStop != "" {
