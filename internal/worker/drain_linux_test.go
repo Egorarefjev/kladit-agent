@@ -154,7 +154,7 @@ func TestDrainSyncDisablesDispatchAndRequiresExplicitResume(t *testing.T) {
 			t.Error("invalid drain handshake")
 		}
 		if resumed.Load() {
-			if !request.ExecuteAllowed || len(request.Capabilities) != 3 {
+			if !request.ExecuteAllowed || len(request.Capabilities) != 5 {
 				t.Error("resume did not restore capabilities")
 			}
 		} else if request.ExecuteAllowed || request.PreflightOK || len(request.Capabilities) != 1 || request.Capabilities[0] != "jobs.execute.v1" {

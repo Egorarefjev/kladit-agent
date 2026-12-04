@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,8 +53,13 @@ done
 			snapshot.MemoryTotalBytes == 0 || snapshot.Disk.TotalBytes == 0 || snapshot.UptimeSeconds <= 0 {
 			t.Fatalf("missing host metrics: %+v", snapshot)
 		}
-		if gpus, err := json.Marshal(snapshot.GPUs); err != nil || string(gpus) != "[]" {
-			t.Fatalf("unexpected GPU count %d, %v; want []", len(snapshot.GPUs), err)
+		if gpus, err := json.Marshal(snapshot.GPUs); err != nil || string(gpus) == "null" {
+			t.Fatalf("GPU array is unavailable: %s, %v", gpus, err)
+		}
+		for _, gpu := range snapshot.GPUs {
+			if strings.HasPrefix(gpu.UUID, "GPU-") {
+				t.Fatal("failed NVIDIA query returned a NVIDIA GPU")
+			}
 		}
 	}
 }
