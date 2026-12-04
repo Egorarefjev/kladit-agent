@@ -78,6 +78,18 @@ func Collect(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("read root filesystem /: %w", err)
 	}
 	gpus := readNvidiaGPUs(ctx)
+	nextGPUIndex := uint64(0)
+	for _, gpu := range gpus {
+		nextGPUIndex = max(nextGPUIndex, gpu.Index+1)
+	}
+	for _, gpu := range readAMDGPUs(ctx, "/sys/class/drm") {
+		if nextGPUIndex > maxSafeInteger {
+			break
+		}
+		gpu.Index = nextGPUIndex
+		nextGPUIndex++
+		gpus = append(gpus, gpu)
+	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
