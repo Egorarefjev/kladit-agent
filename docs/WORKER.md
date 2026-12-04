@@ -40,14 +40,14 @@ Readiness describes local prerequisites, not authorization to start or proof of 
 suitability. Backend feature flag and owner permission remain separate; every create
 and start still checks the current policy, assignment/ACK/start permit, resources and
 requested GPU. Activation requires end-to-end checks with the intended backend,
-real NVIDIA hardware and host reboot/recovery. Native CPU Docker tests and mocked
+real NVIDIA/AMD hardware and host reboot/recovery. Native CPU Docker tests and mocked
 GPU queries cover only part of that boundary. Cancellation/timeout, durable logs,
 local completion, result reads, CLI drain and guarded maintenance are implemented.
 
 Rootful Docker socket access grants host-level authority if the worker is compromised.
 This profile is for the owner's trusted workloads on a dedicated Linux worker, not
 foreign untrusted code or a host sandbox. `PrivateDevices=no` on this worker unit
-allows local NVIDIA device inspection; the metrics unit is unchanged. Unit hardening
+allows local GPU device inspection; the metrics unit is unchanged. Unit hardening
 cannot turn rootful Docker access into a security boundary against a captured runner.
 
 ## Policy and supported resources
@@ -74,7 +74,7 @@ at least the job memory limit, free disk and a matching image architecture.
 The Docker profile requires CPU at least 10 millis and memory at least 6 MiB;
 smaller unsupported limits fail explicitly.
 
-GPU requests must select one explicitly allowlisted UUID. Fresh bounded two-second
+GPU requests must select one explicitly allowlisted UUID. For NVIDIA, fresh bounded two-second
 `nvidia-smi` CSV queries check total/used VRAM, zero utilization, disabled display/MIG,
 default compute mode and no compute processes on that GPU. Unknown/missing data deny
 start. VRAM is a suitability check, not a quota. This cannot prevent another host
@@ -425,3 +425,44 @@ Before enabling production workloads, verify the intended backend, NVIDIA hardwa
 and host reboot/recovery. CPU Docker tests and NVIDIA fixtures do not establish GPU
 isolation or every power-loss filesystem case. Development and CI checks are
 documented in [DEVELOPMENT.md](DEVELOPMENT.md#проверки).
+
+## AMD jobs and per-attempt measurements
+
+For the combined AMD release, allowlist the canonical `AMD-` hardware identity
+shown in telemetry (16 lowercase hex digits from amdgpu `unique_id`). Cards without
+a nonzero, unique identity can be monitored but cannot execute Jobs. The host and
+image must support ROCm for that exact GPU; monitoring is not a ROCm compatibility
+check. Intel Jobs are not implemented.
+
+Install AMD-SMI with library version 27.0.0 or newer on the host, with `amd-smi`
+on the worker's PATH. Earlier libraries can incorrectly hide compute processes
+owned by other users. The worker refuses unknown/unsupported output and never
+assumes that missing process data means idle. GPU utilization, free VRAM and
+processes are checked before create and again before spending a start permit.
+Only non-partitioned, display-disabled devices are eligible; dedicate the host
+because preflight cannot prevent an external process starting afterwards.
+
+Give the worker account access to the host's actual render/KFD groups through an
+operator-owned systemd override (`SupplementaryGroups=docker render video` only
+where those names own the devices), then restart the idle worker. Do not change
+the metrics service's permissions. Missing access fails closed. Container groups
+are derived numerically from the pinned root-owned character devices, not from
+names in the image. Exactly `/dev/kfd` and the selected `/dev/dri/renderD…` are
+passed with read/write access; no whole `/dev/dri`, privileged mode, host IPC or
+seccomp relaxation. Device metadata is saved before create and checked again
+before start and during recovery. Replaced/ambiguous bindings request a safe stop.
+ROCm visibility environment belongs to the worker; user overrides are rejected.
+
+The backend must support AMD identities and `jobs.gpu.amd.v1` before deploying
+this agent. AMD monitoring and execution belong to one release. Hardware tests
+listed in [GPU support](GPU_SUPPORT.md) remain a release requirement.
+
+With a backend acknowledging `jobs.telemetry.v1`, the worker samples Docker stats
+for the exact running container. CPU is measured in cores, memory used is
+cgroup-v2 usage minus inactive-file cache, memory limit is Docker's limit.
+Unavailable values are null. It checks policy and container identity before and
+after stats, limits the probe to three seconds, and runs it outside the local stop
+observer. Samples do not enter the durable lifecycle event journal. The backend
+keeps only the latest fresh sample, and the UI labels stale/finished samples;
+there is no resource history or exact-peak measurement. GPU load remains card
+telemetry until reliable task-process attribution is implemented.

@@ -305,7 +305,12 @@ func TestRunnerRejectsSpecAndRuntimeOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, replacement := range []struct{ old, new string }{
-		{`"network":"none"`, `"network":"host"`}, {`"env":{}`, `"env":{"NVIDIA_VISIBLE_DEVICES":"all"}`}, {`"input_id":null`, `"input_id":"arbitrary"`}, {`"secret_refs":[]`, `"secret_refs":["machine-token"]`},
+		{`"network":"none"`, `"network":"host"`},
+		{`"env":{}`, `"env":{"ROCR_VISIBLE_DEVICES":"all"}`},
+		{`"env":{}`, `"env":{"HIP_VISIBLE_DEVICES":"all"}`},
+		{`"env":{}`, `"env":{"GPU_DEVICE_ORDINAL":"all"}`},
+		{`"env":{}`, `"env":{"AMD_VISIBLE_DEVICES":"all"}`},
+		{`"env":{}`, `"env":{"HSA_OVERRIDE_GFX_VERSION":"11.0.0"}`}, {`"env":{}`, `"env":{"NVIDIA_VISIBLE_DEVICES":"all"}`}, {`"input_id":null`, `"input_id":"arbitrary"`}, {`"secret_refs":[]`, `"secret_refs":["machine-token"]`},
 	} {
 		bad := a
 		bad.Spec = json.RawMessage(strings.Replace(string(a.Spec), replacement.old, replacement.new, 1))

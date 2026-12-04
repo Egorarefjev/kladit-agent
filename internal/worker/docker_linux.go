@@ -158,7 +158,8 @@ type containerConfig struct {
 }
 type hostConfig struct {
 	Binds             []string
-	Devices           []json.RawMessage
+	Devices           []deviceMapping
+	GroupAdd          []string
 	PortBindings      map[string]json.RawMessage
 	PublishAllPorts   bool
 	VolumesFrom       []string
@@ -186,4 +187,10 @@ type hostConfig struct {
 		Type   string
 		Config map[string]string
 	}
+}
+
+type deviceMapping struct {
+	PathOnHost        string
+	PathInContainer   string
+	CgroupPermissions string
 }

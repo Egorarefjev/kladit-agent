@@ -30,6 +30,9 @@ func gpuPreflight(ctx context.Context, s jobSpec, p policy.Worker) error {
 	if s.GPUUUID == nil {
 		return nil
 	}
+	if strings.HasPrefix(*s.GPUUUID, "AMD-") {
+		return amdPreflight(ctx, s, p)
+	}
 	rows, err := nvidiaQuery(ctx, "--query-gpu=uuid,memory.total,memory.used,utilization.gpu,display_active,mig.mode.current,compute_mode")
 	if err != nil {
 		return err

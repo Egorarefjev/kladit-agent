@@ -55,3 +55,18 @@ func TestWorkerResourceProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerGPUIdentities(t *testing.T) {
+	for _, id := range []string{"GPU-fixture", "AMD-0123456789abcdef"} {
+		raw := strings.Replace(validWorker, `"version":1`, `"gpus":["`+id+`"],"version":1`, 1)
+		if _, err := parseWorker([]byte(raw)); err != nil {
+			t.Fatal(id, err)
+		}
+	}
+	for _, id := range []string{"AMD-0000000000000000", "AMD-0123456789ABCDEF", "AMD-1234", "/dev/dri/renderD128", "GPU-"} {
+		raw := strings.Replace(validWorker, `"version":1`, `"gpus":["`+id+`"],"version":1`, 1)
+		if _, err := parseWorker([]byte(raw)); err == nil {
+			t.Fatal("unsafe identity", id)
+		}
+	}
+}
