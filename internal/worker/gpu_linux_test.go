@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
@@ -41,6 +42,7 @@ esac
 		{"process-state-unknown", "GPU-fixture, 4096, 8, 0, Disabled, Disabled, Default", "malformed", false},
 		{"unknown-process-device", "GPU-fixture, 4096, 8, 0, Disabled, Disabled, Default", "N/A, 123", false},
 		{"unknown-process-id", "GPU-fixture, 4096, 8, 0, Disabled, Disabled, Default", "GPU-other, N/A", false},
+		{"oversized-process-query", "GPU-fixture, 4096, 8, 0, Disabled, Disabled, Default", strings.Repeat("GPU-other, 1234567890\n", 4000), false},
 		{"missing-device", "GPU-other, 4096, 8, 0, Disabled, Disabled, Default", "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

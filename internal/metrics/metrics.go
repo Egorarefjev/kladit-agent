@@ -35,11 +35,20 @@ func Collect(ctx context.Context) (Snapshot, error) {
 	if runtime.GOOS != "linux" {
 		return Snapshot{}, fmt.Errorf("metrics requires Linux")
 	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	first, err := readCPU()
 	if err != nil {
 		return Snapshot{}, err
 	}
-	time.Sleep(time.Second)
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return Snapshot{}, ctx.Err()
+	case <-timer.C:
+	}
 	second, err := readCPU()
 	if err != nil {
 		return Snapshot{}, err
@@ -69,6 +78,9 @@ func Collect(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("read root filesystem /: %w", err)
 	}
 	gpus := readNvidiaGPUs(ctx)
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	return Snapshot{
 		CollectedAt: time.Now().UTC(), CPUUsagePercent: usage,
 		MemoryTotalBytes: total, MemoryAvailableBytes: available, MemoryUsedBytes: total - available,

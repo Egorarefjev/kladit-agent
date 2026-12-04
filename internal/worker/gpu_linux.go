@@ -5,33 +5,19 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/Egorarefjev/kladit-agent/internal/nvidia"
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
 )
 
-type boundedOutput struct{ bytes.Buffer }
-
-func (b *boundedOutput) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > 65536 {
-		return 0, fmt.Errorf("GPU_STATE_UNKNOWN")
-	}
-	return b.Buffer.Write(p)
-}
 func nvidiaQuery(ctx context.Context, query string) ([][]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "nvidia-smi", query, "--format=csv,noheader,nounits")
-	cmd.WaitDelay = 250 * time.Millisecond
-	var out boundedOutput
-	cmd.Stdout = &out
-	if cmd.Run() != nil {
+	out, err := nvidia.Query(ctx, query)
+	if err != nil {
 		return nil, fmt.Errorf("GPU_STATE_UNKNOWN")
 	}
-	reader := csv.NewReader(&out)
+	reader := csv.NewReader(bytes.NewReader(out))
 	reader.TrimLeadingSpace = true
 	reader.FieldsPerRecord = -1
 	rows, err := reader.ReadAll()
