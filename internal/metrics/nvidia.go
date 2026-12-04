@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/Egorarefjev/kladit-agent/internal/nvidia"
 )
 
 const mib = 1 << 20
@@ -24,14 +24,7 @@ type GPU struct {
 }
 
 func readNvidiaGPUs(ctx context.Context) []GPU {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	command := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-gpu=uuid,index,name,utilization.gpu,memory.total,memory.used,temperature.gpu",
-		"--format=csv,noheader,nounits")
-	command.WaitDelay = 250 * time.Millisecond
-	output, err := command.Output()
+	output, err := nvidia.Query(ctx, "--query-gpu=uuid,index,name,utilization.gpu,memory.total,memory.used,temperature.gpu")
 	if err != nil {
 		return []GPU{}
 	}
