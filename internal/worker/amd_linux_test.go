@@ -76,6 +76,13 @@ func TestAMDContainerProfileAndJournalBinding(t *testing.T) {
 	if matchesProfile(c, config) {
 		t.Fatal("extra group accepted")
 	}
+	a.KFD.GID = 0
+	rootConfig := buildContainer(r, s, "/output")
+	for _, group := range rootConfig.HostConfig.GroupAdd {
+		if group == "0" {
+			t.Fatal("root group granted")
+		}
+	}
 	a.RenderNode = "/dev/dri/../kfd"
 	if validAMDSelection(r) {
 		t.Fatal("path escape accepted")

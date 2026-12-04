@@ -52,8 +52,11 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	}
 	if a := r.Runtime.AMD; a != nil {
 		h.Devices = []deviceMapping{{"/dev/kfd", "/dev/kfd", "rw"}, {a.RenderNode, a.RenderNode, "rw"}}
-		h.GroupAdd = []string{strconv.FormatUint(uint64(a.KFD.GID), 10)}
-		if a.Render.GID != a.KFD.GID {
+		// World-accessible root-group nodes need no extra group; never grant group 0.
+		if a.KFD.GID != 0 {
+			h.GroupAdd = []string{strconv.FormatUint(uint64(a.KFD.GID), 10)}
+		}
+		if a.Render.GID != 0 && a.Render.GID != a.KFD.GID {
 			h.GroupAdd = append(h.GroupAdd, strconv.FormatUint(uint64(a.Render.GID), 10))
 		}
 		config.Env = append(config.Env, "ROCR_VISIBLE_DEVICES=0", "HIP_VISIBLE_DEVICES=0", "GPU_DEVICE_ORDINAL=0", "AMD_VISIBLE_DEVICES=0")

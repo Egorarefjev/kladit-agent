@@ -56,7 +56,7 @@ func statAMDNode(path string) (amdNode, error) {
 		return amdNode{}, fmt.Errorf("GPU_STATE_UNKNOWN")
 	}
 	s, ok := f.Sys().(*syscall.Stat_t)
-	if !ok || s.Uid != 0 {
+	if !ok || s.Uid != 0 || s.Nlink != 1 || (f.Mode().Perm()&0060 != 0060 && f.Mode().Perm()&0006 != 0006) || (s.Gid == 0 && f.Mode().Perm()&0006 != 0006) {
 		return amdNode{}, fmt.Errorf("GPU_STATE_UNKNOWN")
 	}
 	return amdNode{uint64(s.Dev), s.Ino, uint64(s.Rdev), s.Gid}, nil
