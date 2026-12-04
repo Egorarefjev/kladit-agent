@@ -73,8 +73,18 @@ func preflight(ctx context.Context, p policy.Worker, statePath, socket string) e
 		diskPath = filepath.Dir(statePath)
 	}
 	var disk syscall.Statfs_t
-	if syscall.Statfs(diskPath, &disk) != nil || disk.Bsize <= 0 || disk.Bavail < uint64(p.MinFreeDiskBytes)/uint64(disk.Bsize)+1 {
+	if syscall.Statfs(diskPath, &disk) != nil || !enoughDiskSpace(disk.Bavail, disk.Bsize, p.MinFreeDiskBytes) {
 		return fmt.Errorf("DISK_UNAVAILABLE")
 	}
 	return nil
+}
+
+// Compare blocks to bytes without overflowing their product. A whole-block
+// minimum needs no extra block; a partial block must be rounded up.
+func enoughDiskSpace(available uint64, blockSize int64, minimum uint64) bool {
+	if blockSize <= 0 {
+		return false
+	}
+	blocks := minimum / uint64(blockSize)
+	return available > blocks || (available == blocks && minimum%uint64(blockSize) == 0)
 }
