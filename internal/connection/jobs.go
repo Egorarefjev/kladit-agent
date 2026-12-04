@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"time"
 )
@@ -108,22 +107,18 @@ func ValidJobIdentity(id string) bool { return jobUUID.MatchString(id) }
 
 // SyncJobs reuses the verified HTTPS transport without proxy/redirect fallback.
 func (c *Client) SyncJobs(ctx context.Context, request JobsRequest) (JobsResponse, error) {
-	endpoint, err := url.Parse(c.endpoint)
-	if err != nil || endpoint.Path != "/api/v1/agent/metrics" || endpoint.RawPath != "" {
-		return JobsResponse{}, fmt.Errorf("worker requires the Kladit metrics endpoint")
+	endpoint, err := c.jobsEndpoint("sync")
+	if err != nil {
+		return JobsResponse{}, err
 	}
-	endpoint.Path = "/api/v1/agent/jobs/sync"
 	body, err := json.Marshal(request)
 	if err != nil || len(body) > 16384 {
 		return JobsResponse{}, fmt.Errorf("worker request exceeds its bound")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	req, err := c.newRequest(ctx, endpoint, bytes.NewReader(body), "application/json")
 	if err != nil {
 		return JobsResponse{}, fmt.Errorf("invalid worker request")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "kladit-agent/"+c.version)
 	response, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
