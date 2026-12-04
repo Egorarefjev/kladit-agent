@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 )
@@ -46,11 +45,10 @@ func (c *Client) SendJobLogs(ctx context.Context, r JobLogsRequest) error {
 		return fmt.Errorf("invalid worker log chunk")
 	}
 
-	endpoint, err := url.Parse(c.endpoint)
-	if err != nil || endpoint.Path != "/api/v1/agent/metrics" || endpoint.RawPath != "" {
-		return fmt.Errorf("worker requires the Kladit metrics endpoint")
+	endpoint, err := c.jobsEndpoint("logs")
+	if err != nil {
+		return err
 	}
-	endpoint.Path = "/api/v1/agent/jobs/logs"
 	// []byte marshals to padded standard base64; an empty marker must be "", never null.
 	if r.Data == nil {
 		r.Data = []byte{}
@@ -59,13 +57,10 @@ func (c *Client) SendJobLogs(ctx context.Context, r JobLogsRequest) error {
 	if err != nil || len(body) > 16384 {
 		return fmt.Errorf("worker log request exceeds its bound")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	req, err := c.newRequest(ctx, endpoint, bytes.NewReader(body), "application/json")
 	if err != nil {
 		return fmt.Errorf("invalid worker log request")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "kladit-agent/"+c.version)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return &JobLogsError{}

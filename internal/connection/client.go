@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -65,13 +66,10 @@ func (c *Client) Send(ctx context.Context, snapshot metrics.Snapshot) error {
 	if err != nil {
 		return fmt.Errorf("encode metrics: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	req, err := c.newRequest(ctx, c.endpoint, bytes.NewReader(body), "application/json")
 	if err != nil {
 		return fmt.Errorf("invalid metrics request")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "kladit-agent/"+c.version)
 	response, err := c.http.Do(req)
 	if err != nil {
 		// URL errors may include local configuration; responses may reflect credentials.
@@ -89,3 +87,16 @@ func (c *Client) Send(ctx context.Context, snapshot metrics.Snapshot) error {
 
 // Close releases idle connections when a long-lived worker stops.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+// newRequest prepares machine-authenticated requests without sending or retrying
+// them. Callers retain response validation, error classification and time budgets.
+func (c *Client) newRequest(ctx context.Context, endpoint string, body io.Reader, contentType string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("User-Agent", "kladit-agent/"+c.version)
+	return req, nil
+}
