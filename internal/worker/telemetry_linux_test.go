@@ -26,6 +26,11 @@ func TestTelemetryValues(t *testing.T) {
 	if cpu != nil || used != nil {
 		t.Fatal("unknown counters became known")
 	}
+	delete(stats.Memory.Stats, "inactive_file")
+	_, used, _ = telemetryValues(stats)
+	if used != nil {
+		t.Fatal("missing cache counter became zero")
+	}
 	stats.Memory.Usage = nil
 	stats.Memory.Limit = nil
 	_, used, limit = telemetryValues(stats)
@@ -66,7 +71,7 @@ func TestTelemetryChecksIdentityAndPolicyAfterStats(t *testing.T) {
 					if scenario == "wrong-stats" {
 						id = strings.Repeat("c", 64)
 					}
-					value = map[string]any{"id": id, "memory_stats": map[string]any{"usage": 0, "limit": 1000}}
+					value = map[string]any{"id": id, "memory_stats": map[string]any{"usage": 0, "limit": 1000, "stats": map[string]uint64{"inactive_file": 0}}}
 					if scenario == "policy-revoked" {
 						if err := os.WriteFile(options.PolicyPath, []byte(`{"version":1,"capabilities":{}}`), 0600); err != nil {
 							t.Fatal(err)

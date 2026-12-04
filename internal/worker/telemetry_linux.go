@@ -39,8 +39,8 @@ func telemetryValues(stats dockerStats) (cpu *float64, used, limit *uint64) {
 		limit = stats.Memory.Limit
 	}
 	if stats.Memory.Usage != nil && *stats.Memory.Usage <= 9007199254740991 {
-		cache := stats.Memory.Stats["inactive_file"] // Worker requires cgroup v2.
-		if cache <= *stats.Memory.Usage {
+		cache, known := stats.Memory.Stats["inactive_file"] // Worker requires cgroup v2.
+		if known && cache <= *stats.Memory.Usage {
 			working := *stats.Memory.Usage - cache
 			used = &working
 		}
@@ -54,7 +54,8 @@ func collectJobTelemetry(ctx context.Context, d *dockerClient, options Options, 
 	if r.Runtime == nil || r.Runtime.Phase != "running" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Docker waits for two collection cycles; include transport/inspect overhead.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	allowed := func() bool { p, err := policy.LoadWorker(options.PolicyPath); return err == nil && p.ExecuteAllowed() }
 	if !allowed() {

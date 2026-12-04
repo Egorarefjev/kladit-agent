@@ -461,7 +461,7 @@ With a backend acknowledging `jobs.telemetry.v1`, the worker samples Docker stat
 for the exact running container. CPU is measured in cores, memory used is
 cgroup-v2 usage minus inactive-file cache, memory limit is Docker's limit.
 Unavailable values are null. It checks policy and container identity before and
-after stats, limits the probe to two seconds, and runs it outside the local stop
+after stats, limits the probe to three seconds, and runs it outside the local stop
 observer. Samples do not enter the durable lifecycle event journal. The backend
 keeps only the latest fresh sample, and the UI labels stale/finished samples;
 there is no resource history or exact-peak measurement. GPU load remains card
