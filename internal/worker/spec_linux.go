@@ -78,7 +78,7 @@ func parseSpec(a connection.JobAssignment, p policy.Worker) (jobSpec, error) {
 		}
 	}
 	for k, v := range s.Env {
-		if len(k) > 128 || !envName.MatchString(k) || strings.HasPrefix(k, "NVIDIA_") || k == "CUDA_VISIBLE_DEVICES" || !safeText(v, 2048) {
+		if len(k) > 128 || !envName.MatchString(k) || strings.HasPrefix(k, "NVIDIA_") || managedGPUEnv(k) || !safeText(v, 2048) {
 			return s, fmt.Errorf("RESERVED_JOB_ENV")
 		}
 	}
@@ -87,7 +87,7 @@ func parseSpec(a connection.JobAssignment, p policy.Worker) (jobSpec, error) {
 		for _, id := range p.GPUs {
 			allowed = allowed || id == *s.GPUUUID
 		}
-		if !allowed || !gpuUUID.MatchString(*s.GPUUUID) || *s.MinVRAMBytes == 0 || *s.MinVRAMBytes > 9007199254740991 {
+		if !allowed || !policy.ValidGPUIdentity(*s.GPUUUID) || *s.MinVRAMBytes == 0 || *s.MinVRAMBytes > 9007199254740991 {
 			return s, fmt.Errorf("GPU_NOT_ALLOWED")
 		}
 	}
@@ -196,4 +196,12 @@ func quoteJSON(out *bytes.Buffer, s string) {
 		}
 	}
 	out.WriteByte('"')
+}
+
+func managedGPUEnv(k string) bool {
+	switch k {
+	case "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL", "AMD_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION":
+		return true
+	}
+	return false
 }

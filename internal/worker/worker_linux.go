@@ -95,6 +95,7 @@ func Run(ctx context.Context, options Options) error {
 	nextSync := time.Time{}
 	notifiedDenied, sentAllowed, failed := false, false, false
 	backendIdle := false
+	telemetryEnabled := false
 	drainWarning := false
 	for {
 		if ctx.Err() != nil {
@@ -144,7 +145,7 @@ func Run(ctx context.Context, options Options) error {
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
-			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability}, ExecuteAllowed: allowed && !j.draining(), PreflightOK: false}
+			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability}, ExecuteAllowed: allowed && !j.draining(), PreflightOK: false}
 			if j.draining() {
 				request.Capabilities = []string{"jobs.execute.v1"}
 			}
@@ -154,6 +155,13 @@ func Run(ctx context.Context, options Options) error {
 			}
 			sentAllowed = request.ExecuteAllowed
 			localPolicy := p
+			var telemetryRecord *record
+			if telemetryEnabled && r != nil && r.Runtime != nil && r.Acked && r.Report.Event.State == "running" {
+				copy := *r
+				runtime := *r.Runtime
+				copy.Runtime = &runtime
+				telemetryRecord = &copy
+			}
 			result := make(chan syncResult, 1)
 			pending = result
 			calls.Add(1)
@@ -162,6 +170,9 @@ func Run(ctx context.Context, options Options) error {
 				// Probe in the sync task: a stalled Docker daemon must not block local stop/timeout observations.
 				if request.ExecuteAllowed {
 					request.PreflightOK = preflight(ctx, localPolicy, options.StatePath, options.DockerSocket) == nil
+					if telemetryRecord != nil {
+						request.Telemetry = collectJobTelemetry(ctx, docker, options, telemetryRecord)
+					}
 				}
 				response, err := client.SyncJobs(ctx, request)
 				result <- syncResult{response, err}
@@ -250,6 +261,7 @@ func Run(ctx context.Context, options Options) error {
 				}
 				continue
 			}
+			telemetryEnabled = result.response.TelemetryEnabled
 			if failed {
 				fmt.Fprintln(log, "Worker sync recovered")
 				failed = false

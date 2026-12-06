@@ -40,13 +40,14 @@ type JobReport struct {
 
 // JobsRequest is independent from the metrics POST and its 204 response.
 type JobsRequest struct {
-	Version          int        `json:"version"`
-	WorkerGeneration string     `json:"worker_generation"`
-	AgentVersion     string     `json:"agent_version"`
-	Capabilities     []string   `json:"capabilities"`
-	ExecuteAllowed   bool       `json:"execute_allowed"`
-	PreflightOK      bool       `json:"preflight_ok"`
-	Report           *JobReport `json:"report,omitempty"`
+	Telemetry        *JobTelemetry `json:"telemetry,omitempty"`
+	Version          int           `json:"version"`
+	WorkerGeneration string        `json:"worker_generation"`
+	AgentVersion     string        `json:"agent_version"`
+	Capabilities     []string      `json:"capabilities"`
+	ExecuteAllowed   bool          `json:"execute_allowed"`
+	PreflightOK      bool          `json:"preflight_ok"`
+	Report           *JobReport    `json:"report,omitempty"`
 }
 
 // JobAssignment is transport data; the worker validates the executable spec locally.
@@ -74,6 +75,7 @@ type JobACK struct {
 
 // JobsResponse contains at most one assignment, on the same backend origin.
 type JobsResponse struct {
+	TelemetryEnabled bool                `json:"telemetry_enabled,omitempty"`
 	ReadRequests     []ResultReadRequest `json:"read_requests,omitempty"`
 	Version          int                 `json:"version"`
 	WorkerGeneration string              `json:"worker_generation"`
@@ -173,4 +175,19 @@ func ValidJobAssignment(a *JobAssignment, generation string) bool {
 	}
 	var spec map[string]json.RawMessage
 	return ValidJobIdentity(a.JobID) && ValidJobIdentity(a.AttemptID) && a.WorkerGeneration == generation && jobHash.MatchString(a.SpecHash) && jobToken.MatchString(a.AssignmentToken) && len(a.Spec) <= 16384 && json.Unmarshal(a.Spec, &spec) == nil && spec != nil && !a.PrepareDeadlineAt.IsZero() && a.AcknowledgedSeq <= 9007199254740991
+}
+
+// TelemetryCapability negotiates optional, non-durable per-attempt samples.
+const TelemetryCapability = "jobs.telemetry.v1"
+const AMDExecutionCapability = "jobs.gpu.amd.v1"
+
+type JobTelemetry struct {
+	AttemptID        string    `json:"attempt_id"`
+	SpecHash         string    `json:"spec_hash"`
+	AssignmentToken  string    `json:"assignment_token"`
+	ContainerID      string    `json:"container_id"`
+	CollectedAt      time.Time `json:"collected_at"`
+	CPUUsageCores    *float64  `json:"cpu_usage_cores"`
+	MemoryUsedBytes  *uint64   `json:"memory_used_bytes"`
+	MemoryLimitBytes *uint64   `json:"memory_limit_bytes"`
 }

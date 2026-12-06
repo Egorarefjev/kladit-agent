@@ -20,6 +20,7 @@ var imageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type execution struct {
+	AMD             *amdBinding      `json:"amd,omitempty"`
 	Secrets         []secretBinding  `json:"secrets,omitempty"`
 	Input           *localResource   `json:"input,omitempty"`
 	Completion      *completion      `json:"completion,omitempty"`
@@ -117,6 +118,11 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			}
 		}
 	}
+	if run.AMD != nil && !run.AMD.current() {
+		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+			return err
+		}
+	}
 	c, err := d.inspect(ctx, containerName(r))
 	if err == nil && !ownsContainer(r, c) {
 		return j.markUnknown("CONTAINER_IDENTITY_MISMATCH")
@@ -189,6 +195,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	if err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
+	if err = j.selectAMD(ctx, spec); err != nil {
+		return j.emit("failed", "GPU_STATE_UNKNOWN", nil)
+	}
 	if err = j.selectInput(options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
@@ -255,6 +264,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	}
 	if _, err = parseSpec(r.Assignment, p); err != nil {
 		return nil
+	}
+	if err = j.selectAMD(ctx, spec); err != nil {
+		return j.emit("failed", "GPU_STATE_UNKNOWN", nil)
 	}
 	if err = j.selectInput(options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
