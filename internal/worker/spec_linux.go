@@ -87,7 +87,7 @@ func parseSpec(a connection.JobAssignment, p policy.Worker) (jobSpec, error) {
 		for _, id := range p.GPUs {
 			allowed = allowed || id == *s.GPUUUID
 		}
-		if !allowed || !policy.ValidGPUIdentity(*s.GPUUUID) || *s.MinVRAMBytes == 0 || *s.MinVRAMBytes > 9007199254740991 {
+		if !allowed || !policy.ValidGPUIdentity(*s.GPUUUID) || (*s.MinVRAMBytes == 0 && !strings.HasPrefix(*s.GPUUUID, "INTEL-")) || (strings.HasPrefix(*s.GPUUUID, "INTEL-") && !p.AllowIntelSharedGPU) || *s.MinVRAMBytes > 9007199254740991 {
 			return s, fmt.Errorf("GPU_NOT_ALLOWED")
 		}
 	}
@@ -200,7 +200,7 @@ func quoteJSON(out *bytes.Buffer, s string) {
 
 func managedGPUEnv(k string) bool {
 	switch k {
-	case "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL", "AMD_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION":
+	case "ZE_AFFINITY_MASK", "ZE_FLAT_DEVICE_HIERARCHY", "ZE_ENABLE_PCI_ID_DEVICE_ORDER", "ONEAPI_DEVICE_SELECTOR", "SYCL_DEVICE_FILTER", "SYCL_DEVICE_ALLOWLIST", "OCL_ICD_VENDORS", "OCL_ICD_FILENAMES", "INTEL_OPENCL_ICD", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL", "AMD_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION":
 		return true
 	}
 	return false

@@ -30,6 +30,9 @@ func gpuPreflight(ctx context.Context, s jobSpec, p policy.Worker) error {
 	if s.GPUUUID == nil {
 		return nil
 	}
+	if strings.HasPrefix(*s.GPUUUID, "INTEL-") {
+		return intelPreflight(ctx, s, p)
+	}
 	if strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		return amdPreflight(ctx, s, p)
 	}

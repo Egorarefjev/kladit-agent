@@ -2,8 +2,7 @@
 
 This describes the target AMD release and its implementation boundaries. AMD
 monitoring and AMD Jobs ship together. Intermediate development branches do not
-constitute a supported AMD release. Intel follows after AMD; its availability
-must be advertised independently.
+constitute a supported AMD release. Intel support is independently gated by the shared-device capability described below.
 
 ## Identity and compatibility
 
@@ -84,3 +83,107 @@ Before calling the AMD release ready, verify on rented supported hardware:
 
 Fixtures and native CPU Docker CI are required but do not replace these hardware
 checks. No release tags or production deployment are part of intermediate PRs.
+
+## Intel: i915 and xe
+
+Discovery reads Intel vendor `0x8086` PCI functions bound to `i915` or `xe` through
+DRM sysfs. This includes integrated graphics and discrete Arc/Data Center GPUs;
+discovery is not a claim that a particular GPU supports a particular compute image.
+No external Intel utility, daemon, CGO library or new service privilege is required.
+Model display falls back to the PCI vendor/device ID; sysfs does not universally
+provide a marketing model name.
+
+Identity is `INTEL-PCI-<domain>-<bus>-<device>-<function>-<device ID>-<subsystem
+vendor>-<subsystem device>-<revision>`, with lowercase fixed-width hex fields.
+`identity_kind: "pci"` explicitly denotes a **server-local PCI function**, not a
+hardware UUID/serial. It survives DRM card/render index changes and separates
+identical models in different slots. PCI topology changes change identity; replacing
+identical hardware in the same slot cannot be detected from this tuple. Review
+allowlists and history when replacing/reconfiguring hardware. An incomplete or
+ambiguous identity permits live monitoring only, never automatic assignment.
+
+Memory uses the read-only DRM memory-region queries (`DRM_IOCTL_I915_QUERY`,
+`DRM_I915_QUERY_MEMORY_REGIONS`; `DRM_IOCTL_XE_DEVICE_QUERY`, MEM_REGIONS).
+Only DEVICE/VRAM-class regions contribute to dedicated VRAM, summed over tiles.
+System-memory regions are never reported as VRAM. `memory_kind` is `shared`,
+`dedicated` or `unknown`; failed/inaccessible queries are unknown with null counters.
+Xe exposes total/estimated used bytes. On i915 only total is used: unallocated
+space can equal total without CAP_PERFMON/CAP_SYS_ADMIN, so reporting zero used
+would be false. No capability is added to get that counter.
+
+Queries require existing access to the verified render node. The metrics service's
+`DevicePolicy=closed` remains unchanged; a default installation can discover a GPU
+and read public sysfs sensors while DRM memory remains unknown. Administrators may
+explicitly grant the metrics service access to an individual node via a reviewed
+systemd override and its non-root device group. Such access is also an ability to
+submit GPU operations, not a pure telemetry permission; Kladit does not grant it
+automatically. Recheck overrides after node renumbering. The Docker worker's group
+access is configured independently. No CPU/RAM telemetry permission implies DRM access.
+
+Temperature comes only from the GPU's own matching hwmon device (i915 temp1,
+xe temp2 package temperature), millidegrees converted to Celsius. Missing/malformed
+sensors stay null. Whole-card utilization is unavailable in this implementation:
+there is no universal unprivileged sysfs counter. PMU/perf, privileged debugfs,
+per-process fdinfo and GPU frequency are not substituted for whole-card activity.
+
+### Intel Jobs: explicit shared-device profile
+
+1. Update Kladit backend/frontend before the agent; old backends reject new metric
+   fields/identities. Old agents and NVIDIA/AMD/CPU-only policies remain valid.
+2. In the separate worker policy, add the selected Intel PCI identity to `gpus`
+   and explicitly set `"allow_intel_shared_gpu": true`. It defaults to false.
+   The worker then advertises `jobs.gpu.intel.shared.v1`; both create and start
+   permits require it. Configure access to the selected render node for the
+   worker account separately, using the node's existing non-root group.
+3. Set `min_vram_bytes: 0` for integrated graphics or unavailable memory accounting.
+   This explicitly skips the VRAM headroom check, without reporting/reserving any
+   VRAM. A positive value requires dedicated Xe memory with available total/used
+   counters; unknown/i915/shared accounting fails closed.
+4. Use a digest-pinned image with compatible Intel Graphics Compute Runtime
+   (Level Zero/OpenCL) and SYCL runtime/compiler if the workload requires it.
+   Host kernel driver, GPU and image runtime must be mutually compatible.
+
+The shared profile does **not** prove idle state or exclude other host processes.
+The local opt-in is required precisely because the existing dedicated NVIDIA/AMD
+idle checks cannot be reproduced without extra privileges/dependencies. A positive
+VRAM check is an estimate, never a reservation. Active display connectors are
+rejected; headless iGPU is eligible. No hardware partitioning is promised.
+
+Before create and start, resolve the identity afresh, verify both DRM-to-PCI links,
+`/sys/dev/char` mapping, root-owned non-symlink character node, major/minor,
+inode/device/GID fingerprint and persisted binding. Changed mappings stop execution
+on reconciliation. Containers receive **only** the selected render node with `rw`
+access and its non-root GID: no primary card node, `/dev/kfd`, whole `/dev/dri`,
+privileged mode, host IPC or relaxed seccomp. Level Zero/SYCL visibility settings
+are worker-owned; device cgroups provide the node access boundary. Multi-tile
+hardware under one render node is one selectable GPU, not individually isolated
+tiles. Peer/multi-node workloads requiring more devices are outside this profile.
+Existing fencing, ACK/start permit, start intent, recovery, cancellation, drain,
+limits and task CPU/RAM telemetry remain in force. No Intel task GPU usage is
+reported; whole-card context is never passed off as task attribution.
+
+Sources:
+- https://docs.kernel.org/gpu/driver-uapi.html
+- https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-driver-intel-xe-hwmon
+- https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/i915/i915_query.c
+- https://github.com/intel/compute-runtime
+- https://github.com/intel/containers
+
+### Rented Intel host smoke check (hardware support remains unconfirmed)
+
+- Record kernel, driver, GPU PCI IDs and image digest. Compare discovery with
+  `lspci -nnk`/sysfs; verify two cards and mixed vendors where available.
+- Check identities across service restart/DRM renumbering. Compare available DRM
+  memory and hwmon counters; shared RAM and missing readings must stay absent.
+- Opt in locally, allowlist one headless GPU, use a compatible compute image and
+  `min_vram_bytes: 0`; run `sycl-ls`/a small real Level Zero or OpenCL computation.
+  Verify output and that only the selected render node is present/accessible.
+- Reject another GPU, changed node mapping, missing group permissions, removed
+  allowlist and absent Intel opt-in. Test positive Xe headroom and i915/shared
+  refusal. Verify no primary node, kfd, privileged or extra device access.
+- Check CPU/RAM task telemetry, cancel/timeout, drain/resume, worker restart and
+  ambiguous Docker start/create recovery; run CPU/NVIDIA/AMD regressions.
+
+Fixtures, cross-builds and CPU Docker CI do not confirm Intel hardware behavior.
+No release/tag is authorized by these PRs; deploy the two repositories together
+in the order above only after real hardware validation.

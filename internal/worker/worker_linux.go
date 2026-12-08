@@ -146,6 +146,9 @@ func Run(ctx context.Context, options Options) error {
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
 			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability}, ExecuteAllowed: allowed && !j.draining(), PreflightOK: false}
+			if policyErr == nil && p.AllowIntelSharedGPU {
+				request.Capabilities = append(request.Capabilities, connection.IntelExecutionCapability)
+			}
 			if j.draining() {
 				request.Capabilities = []string{"jobs.execute.v1"}
 			}

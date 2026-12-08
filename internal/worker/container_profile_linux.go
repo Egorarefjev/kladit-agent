@@ -20,7 +20,7 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	}
 	visible := "void"
 	cuda := ""
-	if s.GPUUUID != nil && !strings.HasPrefix(*s.GPUUUID, "AMD-") {
+	if s.GPUUUID != nil && strings.HasPrefix(*s.GPUUUID, "GPU-") {
 		visible = *s.GPUUUID
 		cuda = "0"
 	}
@@ -47,7 +47,7 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 	for _, secret := range r.Runtime.Secrets {
 		h.Mounts = append(h.Mounts, mount{Type: "bind", Source: secret.Source, Target: "/run/secrets/" + secret.ID, ReadOnly: true, BindOptions: bindOptions{Propagation: "rprivate", NonRecursive: true}})
 	}
-	if s.GPUUUID != nil && !strings.HasPrefix(*s.GPUUUID, "AMD-") {
+	if s.GPUUUID != nil && strings.HasPrefix(*s.GPUUUID, "GPU-") {
 		h.DeviceRequests = []deviceRequest{{Driver: "nvidia", DeviceIDs: []string{*s.GPUUUID}, Capabilities: [][]string{{"gpu"}}}}
 	}
 	if a := r.Runtime.AMD; a != nil {
@@ -60,6 +60,13 @@ func buildContainer(r *record, s jobSpec, output string) containerConfig {
 			h.GroupAdd = append(h.GroupAdd, strconv.FormatUint(uint64(a.Render.GID), 10))
 		}
 		config.Env = append(config.Env, "ROCR_VISIBLE_DEVICES=0", "HIP_VISIBLE_DEVICES=0", "GPU_DEVICE_ORDINAL=0", "AMD_VISIBLE_DEVICES=0")
+	}
+	if a := r.Runtime.Intel; a != nil {
+		h.Devices = []deviceMapping{{a.RenderNode, a.RenderNode, "rw"}}
+		if a.Render.GID != 0 {
+			h.GroupAdd = []string{strconv.FormatUint(uint64(a.Render.GID), 10)}
+		}
+		config.Env = append(config.Env, "ZE_AFFINITY_MASK=0", "ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE", "ONEAPI_DEVICE_SELECTOR=level_zero:gpu", "SYCL_DEVICE_FILTER=level_zero:gpu")
 	}
 	h.LogConfig.Type = "local"
 	h.LogConfig.Config = map[string]string{"max-size": "10m", "max-file": "1", "compress": "false", "mode": "non-blocking", "max-buffer-size": "1m"}

@@ -191,3 +191,5 @@ type JobTelemetry struct {
 	MemoryUsedBytes  *uint64   `json:"memory_used_bytes"`
 	MemoryLimitBytes *uint64   `json:"memory_limit_bytes"`
 }
+
+const IntelExecutionCapability = "jobs.gpu.intel.shared.v1"
