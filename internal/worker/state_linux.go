@@ -113,7 +113,7 @@ func validRecord(r *record, generation string) bool {
 		return false
 	}
 
-	if !validAMDSelection(r) {
+	if !validAMDSelection(r) || !validIntelSelection(r) {
 		return false
 	}
 	if !validInputSelection(r) || !validSecretSelections(r) {

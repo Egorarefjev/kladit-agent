@@ -57,7 +57,7 @@ func TestWorkerResourceProfiles(t *testing.T) {
 }
 
 func TestWorkerGPUIdentities(t *testing.T) {
-	for _, id := range []string{"GPU-fixture", "AMD-0123456789abcdef"} {
+	for _, id := range []string{"GPU-fixture", "AMD-0123456789abcdef", "INTEL-PCI-0000-03-00-0-56a0-8086-1020-08"} {
 		raw := strings.Replace(validWorker, `"version":1`, `"gpus":["`+id+`"],"version":1`, 1)
 		if _, err := parseWorker([]byte(raw)); err != nil {
 			t.Fatal(id, err)
@@ -68,5 +68,18 @@ func TestWorkerGPUIdentities(t *testing.T) {
 		if _, err := parseWorker([]byte(raw)); err == nil {
 			t.Fatal("unsafe identity", id)
 		}
+	}
+}
+
+func TestIntelSharingPolicyDefaultsToDenied(t *testing.T) {
+	for _, field := range []string{"", `,"allow_intel_shared_gpu":false`} {
+		p, err := parseWorker([]byte(strings.TrimSuffix(validWorker, "}") + field + "}"))
+		if err != nil || p.AllowIntelSharedGPU {
+			t.Fatal("Intel sharing enabled by default", err)
+		}
+	}
+	p, err := parseWorker([]byte(strings.TrimSuffix(validWorker, "}") + `,"allow_intel_shared_gpu":true}`))
+	if err != nil || !p.AllowIntelSharedGPU {
+		t.Fatal("explicit sharing denied", err)
 	}
 }

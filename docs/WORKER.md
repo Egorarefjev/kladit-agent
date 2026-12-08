@@ -432,7 +432,7 @@ For the combined AMD release, allowlist the canonical `AMD-` hardware identity
 shown in telemetry (16 lowercase hex digits from amdgpu `unique_id`). Cards without
 a nonzero, unique identity can be monitored but cannot execute Jobs. The host and
 image must support ROCm for that exact GPU; monitoring is not a ROCm compatibility
-check. Intel Jobs are not implemented.
+check. Intel uses a separate explicit shared-device opt-in; see [Intel support](GPU_SUPPORT.md#intel-i915-and-xe).
 
 Install AMD-SMI with library version 27.0.0 or newer on the host, with `amd-smi`
 on the worker's PATH. Earlier libraries can incorrectly hide compute processes

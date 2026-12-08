@@ -8,19 +8,22 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Egorarefjev/kladit-agent/internal/inteldrm"
 )
 
 // Worker is a separate local opt-in profile. The metrics policy is unchanged.
 type Worker struct {
-	Secrets            map[string]string `json:"secrets,omitempty"`
-	Inputs             map[string]string `json:"inputs,omitempty"`
-	GPUs               []string          `json:"gpus,omitempty"`
-	GPUIdleMemoryBytes uint64            `json:"gpu_idle_memory_bytes,omitempty"`
-	Version            int               `json:"version"`
-	Capabilities       map[string]bool   `json:"capabilities"`
-	Limits             WorkerLimits      `json:"limits"`
-	MinFreeDiskBytes   uint64            `json:"min_free_disk_bytes"`
-	MinFreeMemoryBytes uint64            `json:"min_free_memory_bytes"`
+	AllowIntelSharedGPU bool              `json:"allow_intel_shared_gpu,omitempty"`
+	Secrets             map[string]string `json:"secrets,omitempty"`
+	Inputs              map[string]string `json:"inputs,omitempty"`
+	GPUs                []string          `json:"gpus,omitempty"`
+	GPUIdleMemoryBytes  uint64            `json:"gpu_idle_memory_bytes,omitempty"`
+	Version             int               `json:"version"`
+	Capabilities        map[string]bool   `json:"capabilities"`
+	Limits              WorkerLimits      `json:"limits"`
+	MinFreeDiskBytes    uint64            `json:"min_free_disk_bytes"`
+	MinFreeMemoryBytes  uint64            `json:"min_free_memory_bytes"`
 }
 
 // WorkerLimits bounds later per-job resource requests; it never reserves resources.
@@ -50,7 +53,7 @@ func parseWorker(data []byte) (Worker, error) {
 		return Worker{}, fmt.Errorf("invalid worker policy")
 	}
 	for key := range fields {
-		if key != "inputs" && key != "secrets" && key != "gpus" && key != "gpu_idle_memory_bytes" && key != "version" && key != "capabilities" && key != "limits" && key != "min_free_disk_bytes" && key != "min_free_memory_bytes" {
+		if key != "allow_intel_shared_gpu" && key != "inputs" && key != "secrets" && key != "gpus" && key != "gpu_idle_memory_bytes" && key != "version" && key != "capabilities" && key != "limits" && key != "min_free_disk_bytes" && key != "min_free_memory_bytes" {
 			return Worker{}, fmt.Errorf("unknown worker policy field")
 		}
 	}
@@ -116,8 +119,11 @@ func ValidInputPath(path string) bool {
 	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsRune(path, 0)
 }
 
-// ValidGPUIdentity accepts existing NVIDIA identities and canonical AMD hardware IDs.
+// ValidGPUIdentity accepts NVIDIA/AMD hardware identities and explicit Intel PCI identities.
 func ValidGPUIdentity(id string) bool {
+	if strings.HasPrefix(id, "INTEL-") {
+		return inteldrm.ValidIdentity(id)
+	}
 	if strings.HasPrefix(id, "AMD-") {
 		if len(id) != 20 || id == "AMD-0000000000000000" {
 			return false

@@ -14,6 +14,9 @@ import (
 const mib = 1 << 20
 
 type GPU struct {
+	Driver             string  `json:"driver,omitempty"`
+	IdentityKind       string  `json:"identity_kind,omitempty"`
+	MemoryKind         string  `json:"memory_kind,omitempty"`
 	UUID               string  `json:"uuid,omitempty"`
 	Index              uint64  `json:"index"`
 	Name               string  `json:"name"`
