@@ -4,7 +4,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -29,7 +32,8 @@ func ReadMemory(path, driver string) Memory {
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	var stat syscall.Stat_t
-	if syscall.Fstat(fd, &stat) != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFCHR || major(uint64(stat.Rdev)) != 226 {
+	minor, minorErr := strconv.ParseUint(strings.TrimPrefix(filepath.Base(path), "renderD"), 10, 32)
+	if !renderName.MatchString(filepath.Base(path)) || minorErr != nil || minor < 128 || syscall.Fstat(fd, &stat) != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFCHR || stat.Uid != 0 || stat.Nlink != 1 || major(uint64(stat.Rdev)) != 226 || (uint64(stat.Rdev)&0xff|uint64(stat.Rdev)>>12&0xffffff00) != minor {
 		return unknownMemory()
 	}
 	var pinned runtime.Pinner

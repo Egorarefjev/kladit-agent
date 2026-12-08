@@ -214,7 +214,7 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		return j.emit("failed", err.Error(), nil)
 	}
 	run.TimeoutSeconds = spec.TimeoutSeconds
-	if err = jobPreflight(ctx, options, p, spec); err != nil {
+	if err = j.jobPreflight(ctx, options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
 	if missing {
@@ -286,7 +286,7 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	if err = j.selectSecrets(options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
-	if err = jobPreflight(ctx, options, p, spec); err != nil {
+	if err = j.jobPreflight(ctx, options, p, spec); err != nil {
 		return j.emit("failed", err.Error(), nil)
 	}
 	if time.Now().After(*control.StartPermitExpiresAt) || time.Now().After(control.PrepareDeadlineAt) {
@@ -325,7 +325,7 @@ func privateOutput(root *os.Root, path string) error {
 	return nil
 }
 
-func jobPreflight(ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
+func (j *journal) jobPreflight(ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
 	if err := preflight(ctx, p, options.StatePath, options.DockerSocket); err != nil {
 		return err
 	}
@@ -333,5 +333,13 @@ func jobPreflight(ctx context.Context, options Options, p policy.Worker, s jobSp
 	if err != nil || available < s.MemoryBytes {
 		return fmt.Errorf("MEMORY_UNAVAILABLE")
 	}
-	return gpuPreflight(ctx, s, p)
+	if err := gpuPreflight(ctx, s, p); err != nil {
+		return err
+	}
+	// The container profile uses the journaled node. A fresh query for the same
+	// PCI ID is insufficient if DRM renumbered between selection and preflight.
+	if a := j.state.Current.Runtime.Intel; a != nil && !a.current(ctx) {
+		return fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	return nil
 }

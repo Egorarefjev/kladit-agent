@@ -119,7 +119,7 @@ func ValidInputPath(path string) bool {
 	return len(path) <= 4096 && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsRune(path, 0)
 }
 
-// ValidGPUIdentity accepts existing NVIDIA identities and canonical AMD hardware IDs.
+// ValidGPUIdentity accepts NVIDIA/AMD hardware identities and explicit Intel PCI identities.
 func ValidGPUIdentity(id string) bool {
 	if strings.HasPrefix(id, "INTEL-") {
 		return inteldrm.ValidIdentity(id)

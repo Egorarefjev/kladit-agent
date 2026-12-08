@@ -146,3 +146,43 @@ func TestIntelResolutionRequiresCurrentDRMAndCharacterDeviceMapping(t *testing.T
 		t.Fatal("stale mapping accepted")
 	}
 }
+
+func TestIntelBindingSurvivesJournalRestart(t *testing.T) {
+	j, options, _ := runnerFixture(t, "docker.io/library/alpine@sha256:"+strings.Repeat("a", 64))
+	r := j.state.Current
+	var s jobSpec
+	if err := json.Unmarshal(r.Assignment.Spec, &s); err != nil {
+		t.Fatal(err)
+	}
+	id := intelID
+	zero := uint64(0)
+	s.GPUUUID = &id
+	s.MinVRAMBytes = &zero
+	r.Assignment.Spec, _ = json.Marshal(s)
+	canonical, err := canonicalSpec(r.Assignment.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Assignment.SpecHash = fmt.Sprintf("%x", sha256.Sum256(canonical))
+	r.Report.SpecHash = r.Assignment.SpecHash
+	want := intelBinding{ID: intelID, Driver: "i915", RenderNode: "/dev/dri/renderD128", Render: amdNode{1, 2, 226<<8 | 128, 109}}
+	r.Runtime.Intel = &want
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	resumed, err := openJournal(options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	got := resumed.state.Current.Runtime.Intel
+	if got == nil || *got != want || !validRecord(resumed.state.Current, resumed.state.Generation) {
+		t.Fatal("Intel device binding lost or changed after restart", got)
+	}
+	resumed.state.Current.Runtime.ContainerID = strings.Repeat("b", 64)
+	resumed.state.Current.Runtime.Intel = nil
+	if validRecord(resumed.state.Current, resumed.state.Generation) {
+		t.Fatal("container restored without required Intel binding")
+	}
+}
