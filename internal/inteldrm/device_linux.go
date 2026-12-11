@@ -4,16 +4,17 @@ package inteldrm
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Egorarefjev/kladit-agent/internal/drm"
+	"github.com/Egorarefjev/kladit-agent/internal/sysfs"
 )
 
 var cardName = regexp.MustCompile(`^card[0-9]+$`)
-var renderName = regexp.MustCompile(`^renderD[0-9]+$`)
 var bdfName = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
 
 // Device identity denotes a server-local PCI function and PCI product tuple,
@@ -24,21 +25,8 @@ type Device struct {
 	Temperature                                   *uint64
 }
 
-func Attribute(root, name string) string {
-	f, err := os.Open(filepath.Join(root, name))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(b) > 4096 {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
 func pciValue(root, name string, digits int) string {
-	s := Attribute(root, name)
+	s := sysfs.ReadAttribute(filepath.Join(root, name))
 	if len(s) != digits+2 || !strings.HasPrefix(s, "0x") {
 		return ""
 	}
@@ -61,7 +49,7 @@ func Discover(ctx context.Context, root string) []Device {
 			continue
 		}
 		path := filepath.Join(root, entry.Name(), "device")
-		if Attribute(path, "vendor") != "0x8086" {
+		if sysfs.ReadAttribute(filepath.Join(path, "vendor")) != "0x8086" {
 			continue
 		}
 		driver, err := os.Readlink(filepath.Join(path, "driver"))
@@ -82,7 +70,7 @@ func Discover(ctx context.Context, root string) []Device {
 		}
 		nodes, _ := os.ReadDir(filepath.Join(path, "drm"))
 		for _, n := range nodes {
-			if renderName.MatchString(n.Name()) {
+			if drm.IsRenderName(n.Name()) {
 				if d.Render != "" {
 					d.Render = ""
 					break
@@ -93,7 +81,7 @@ func Discover(ctx context.Context, root string) []Device {
 		monitors, _ := os.ReadDir(filepath.Join(path, "hwmon"))
 		for _, monitor := range monitors {
 			m := filepath.Join(path, "hwmon", monitor.Name())
-			if Attribute(m, "name") != driver {
+			if sysfs.ReadAttribute(filepath.Join(m, "name")) != driver {
 				continue
 			}
 			// Xe temp2 is package temperature; temp3 is VRAM, not GPU core.
@@ -101,7 +89,7 @@ func Discover(ctx context.Context, root string) []Device {
 			if driver == "xe" {
 				field = "temp2_input"
 			}
-			v, err := strconv.ParseUint(Attribute(m, field), 10, 64)
+			v, err := strconv.ParseUint(sysfs.ReadAttribute(filepath.Join(m, field)), 10, 64)
 			if err == nil && v <= 150000 {
 				v /= 1000
 				d.Temperature = &v
@@ -126,7 +114,8 @@ func Discover(ctx context.Context, root string) []Device {
 // filename, a symlink target or a PCI address alone is insufficient authority.
 func (d Device) RenderPath(root, charRoot, devRoot string) (string, error) {
 	unknown := fmt.Errorf("GPU_STATE_UNKNOWN")
-	if !ValidIdentity(d.ID) || !renderName.MatchString(d.Render) || !bdfName.MatchString(d.BDF) {
+	minor, ok := drm.RenderMinor(d.Render)
+	if !ValidIdentity(d.ID) || !ok || !bdfName.MatchString(d.BDF) {
 		return "", unknown
 	}
 	for _, path := range []string{filepath.Join(root, d.Render, "device"), filepath.Join(d.Physical, "drm", d.Render, "device")} {
@@ -135,8 +124,7 @@ func (d Device) RenderPath(root, charRoot, devRoot string) (string, error) {
 			return "", unknown
 		}
 	}
-	minor, err := strconv.ParseUint(strings.TrimPrefix(d.Render, "renderD"), 10, 32)
-	if err != nil || minor < 128 || Attribute(filepath.Join(root, d.Render), "dev") != fmt.Sprintf("226:%d", minor) {
+	if sysfs.ReadAttribute(filepath.Join(root, d.Render, "dev")) != fmt.Sprintf("226:%d", minor) {
 		return "", unknown
 	}
 	p, err := filepath.EvalSymlinks(filepath.Join(charRoot, fmt.Sprintf("226:%d", minor), "device"))

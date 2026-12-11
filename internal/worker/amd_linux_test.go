@@ -51,7 +51,7 @@ func TestAMDContainerProfileAndJournalBinding(t *testing.T) {
 	if validAMDSelection(r) {
 		t.Fatal("unbound created container")
 	}
-	a := amdBinding{UUID: uuid, BDF: "0000:03:00.0", RenderNode: "/dev/dri/renderD128", Render: amdNode{1, 2, 226<<8 | 128, 109}, KFD: amdNode{1, 3, 234 << 8, 110}}
+	a := amdBinding{UUID: uuid, BDF: "0000:03:00.0", RenderNode: "/dev/dri/renderD128", Render: deviceNode{1, 2, 226<<8 | 128, 109}, KFD: deviceNode{1, 3, 234 << 8, 110}}
 	r.Runtime.AMD = &a
 	if !validAMDSelection(r) {
 		t.Fatal("valid binding")

@@ -6,35 +6,32 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/Egorarefjev/kladit-agent/internal/inteldrm"
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
+	"github.com/Egorarefjev/kladit-agent/internal/sysfs"
 )
 
 type intelBinding struct {
-	ID         string  `json:"id"`
-	Driver     string  `json:"driver"`
-	RenderNode string  `json:"render_node"`
-	Render     amdNode `json:"render"`
+	ID         string     `json:"id"`
+	Driver     string     `json:"driver"`
+	RenderNode string     `json:"render_node"`
+	Render     deviceNode `json:"render"`
 }
 
 func (a intelBinding) valid() bool {
-	if !inteldrm.ValidIdentity(a.ID) || (a.Driver != "i915" && a.Driver != "xe") || filepath.Dir(a.RenderNode) != "/dev/dri" || !renderName.MatchString(filepath.Base(a.RenderNode)) {
+	if !inteldrm.ValidIdentity(a.ID) || (a.Driver != "i915" && a.Driver != "xe") {
 		return false
 	}
-	minor, err := strconv.ParseUint(strings.TrimPrefix(filepath.Base(a.RenderNode), "renderD"), 10, 32)
-	major := a.Render.Rdev>>8&0xfff | a.Render.Rdev>>32&0xfffff000
-	actualMinor := a.Render.Rdev&0xff | a.Render.Rdev>>12&0xffffff00
-	return err == nil && minor >= 128 && major == 226 && actualMinor == minor && a.Render.Inode != 0
+	return validRenderNode(a.RenderNode, a.Render)
 }
 
 func resolveIntel(ctx context.Context, id string) (intelBinding, error) {
-	return resolveIntelAt(ctx, id, "/sys/class/drm", "/sys/dev/char", "/dev/dri", statAMDNode)
+	return resolveIntelAt(ctx, id, "/sys/class/drm", "/sys/dev/char", "/dev/dri", statDeviceNode)
 }
 
-func resolveIntelAt(ctx context.Context, id, root, charRoot, devRoot string, statNode func(string) (amdNode, error)) (intelBinding, error) {
+func resolveIntelAt(ctx context.Context, id, root, charRoot, devRoot string, statNode func(string) (deviceNode, error)) (intelBinding, error) {
 	unknown := fmt.Errorf("GPU_STATE_UNKNOWN")
 	for _, d := range inteldrm.Discover(ctx, root) {
 		if d.ID == "" || d.ID != id {
@@ -46,7 +43,7 @@ func resolveIntelAt(ctx context.Context, id, root, charRoot, devRoot string, sta
 			return intelBinding{}, unknown
 		}
 		for _, path := range entries {
-			if inteldrm.Attribute(filepath.Dir(path), "enabled") != "disabled" {
+			if sysfs.ReadAttribute(path) != "disabled" {
 				return intelBinding{}, unknown
 			}
 		}
