@@ -6,10 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/Egorarefjev/kladit-agent/internal/drm"
 )
 
 // MemoryKind never infers VRAM from host RAM. The DRM query must succeed before
@@ -32,8 +32,7 @@ func ReadMemory(path, driver string) Memory {
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	var stat syscall.Stat_t
-	minor, minorErr := strconv.ParseUint(strings.TrimPrefix(filepath.Base(path), "renderD"), 10, 32)
-	if !renderName.MatchString(filepath.Base(path)) || minorErr != nil || minor < 128 || syscall.Fstat(fd, &stat) != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFCHR || stat.Uid != 0 || stat.Nlink != 1 || major(uint64(stat.Rdev)) != 226 || (uint64(stat.Rdev)&0xff|uint64(stat.Rdev)>>12&0xffffff00) != minor {
+	if syscall.Fstat(fd, &stat) != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFCHR || stat.Uid != 0 || stat.Nlink != 1 || !drm.MatchesRenderDevice(filepath.Base(path), uint64(stat.Rdev)) {
 		return unknownMemory()
 	}
 	var pinned runtime.Pinner
@@ -84,8 +83,6 @@ func ReadMemory(path, driver string) Memory {
 	}
 	return parseMemory(data, driver)
 }
-
-func major(rdev uint64) uint64 { return rdev>>8&0xfff | rdev>>32&0xfffff000 }
 
 func ioctl(fd int, request uintptr, p unsafe.Pointer) error {
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), request, uintptr(p))

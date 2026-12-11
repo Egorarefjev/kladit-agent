@@ -54,7 +54,7 @@ func TestIntelPolicySpecProfileAndDurableBinding(t *testing.T) {
 	if validIntelSelection(r) {
 		t.Fatal("created Intel container has no persisted device binding")
 	}
-	r.Runtime.Intel = &intelBinding{ID: intelID, Driver: "xe", RenderNode: "/dev/dri/renderD128", Render: amdNode{1, 2, 226<<8 | 128, 109}}
+	r.Runtime.Intel = &intelBinding{ID: intelID, Driver: "xe", RenderNode: "/dev/dri/renderD128", Render: deviceNode{1, 2, 226<<8 | 128, 109}}
 	if !validIntelSelection(r) || !validAMDSelection(r) {
 		t.Fatal("valid Intel binding")
 	}
@@ -107,8 +107,8 @@ func TestIntelResolutionRequiresCurrentDRMAndCharacterDeviceMapping(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	node := amdNode{1, 2, 226<<8 | 128, 109}
-	stat := func(path string) (amdNode, error) {
+	node := deviceNode{1, 2, 226<<8 | 128, 109}
+	stat := func(path string) (deviceNode, error) {
 		if path != "/dev/dri/renderD128" {
 			t.Fatal("wrong node", path)
 		}
@@ -165,7 +165,7 @@ func TestIntelBindingSurvivesJournalRestart(t *testing.T) {
 	}
 	r.Assignment.SpecHash = fmt.Sprintf("%x", sha256.Sum256(canonical))
 	r.Report.SpecHash = r.Assignment.SpecHash
-	want := intelBinding{ID: intelID, Driver: "i915", RenderNode: "/dev/dri/renderD128", Render: amdNode{1, 2, 226<<8 | 128, 109}}
+	want := intelBinding{ID: intelID, Driver: "i915", RenderNode: "/dev/dri/renderD128", Render: deviceNode{1, 2, 226<<8 | 128, 109}}
 	r.Runtime.Intel = &want
 	if err := j.save(); err != nil {
 		t.Fatal(err)

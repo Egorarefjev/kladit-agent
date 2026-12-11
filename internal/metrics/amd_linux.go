@@ -3,12 +3,13 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Egorarefjev/kladit-agent/internal/sysfs"
 )
 
 var drmCard = regexp.MustCompile(`^card[0-9]+$`)
@@ -29,17 +30,17 @@ func AMDGPUs(ctx context.Context, root string) []GPU {
 			continue
 		}
 		device := filepath.Join(root, entry.Name(), "device")
-		if readAMDAttribute(device, "vendor") != "0x1002" {
+		if sysfs.ReadAttribute(filepath.Join(device, "vendor")) != "0x1002" {
 			continue
 		}
 		driver, err := os.Readlink(filepath.Join(device, "driver"))
 		if err != nil || filepath.Base(driver) != "amdgpu" {
 			continue
 		}
-		name := readAMDAttribute(device, "product_name")
+		name := sysfs.ReadAttribute(filepath.Join(device, "product_name"))
 		if name == "" {
 			name = "AMD GPU"
-			if id := readAMDAttribute(device, "device"); len(id) == 6 && strings.HasPrefix(id, "0x") {
+			if id := sysfs.ReadAttribute(filepath.Join(device, "device")); len(id) == 6 && strings.HasPrefix(id, "0x") {
 				if _, err := strconv.ParseUint(id[2:], 16, 16); err == nil {
 					name += " (1002:" + id[2:] + ")"
 				}
@@ -48,7 +49,7 @@ func AMDGPUs(ctx context.Context, root string) []GPU {
 		gpu := GPU{Name: name, Index: uint64(len(gpus))}
 		// Never manufacture a durable identity from cardN or a PCI slot. Older
 		// cards without unique_id can be monitored but cannot bind history/Jobs.
-		id, err := strconv.ParseUint(strings.TrimPrefix(readAMDAttribute(device, "unique_id"), "0x"), 16, 64)
+		id, err := strconv.ParseUint(strings.TrimPrefix(sysfs.ReadAttribute(filepath.Join(device, "unique_id")), "0x"), 16, 64)
 		if err == nil && id != 0 {
 			gpu.UUID = fmt.Sprintf("AMD-%016x", id)
 		}
@@ -61,7 +62,7 @@ func AMDGPUs(ctx context.Context, root string) []GPU {
 		monitors, _ := os.ReadDir(filepath.Join(device, "hwmon"))
 		for _, monitor := range monitors {
 			path := filepath.Join(device, "hwmon", monitor.Name())
-			if readAMDAttribute(path, "name") == "amdgpu" {
+			if sysfs.ReadAttribute(filepath.Join(path, "name")) == "amdgpu" {
 				gpu.TemperatureCelsius = amdValue(path, "temp1_input", maxSafeInteger, 1000)
 				break
 			}
@@ -80,21 +81,8 @@ func AMDGPUs(ctx context.Context, root string) []GPU {
 	return gpus
 }
 
-func readAMDAttribute(root, name string) string {
-	f, err := os.Open(filepath.Join(root, name))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(data) > 4096 {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
-}
-
 func amdValue(root, name string, maximum, divisor uint64) *uint64 {
-	value, err := strconv.ParseUint(readAMDAttribute(root, name), 10, 64)
+	value, err := strconv.ParseUint(sysfs.ReadAttribute(filepath.Join(root, name)), 10, 64)
 	if err != nil || value/divisor > maximum {
 		return nil
 	}
