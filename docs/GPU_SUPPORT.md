@@ -107,9 +107,11 @@ Memory uses the read-only DRM memory-region queries (`DRM_IOCTL_I915_QUERY`,
 Only DEVICE/VRAM-class regions contribute to dedicated VRAM, summed over tiles.
 System-memory regions are never reported as VRAM. `memory_kind` is `shared`,
 `dedicated` or `unknown`; failed/inaccessible queries are unknown with null counters.
-Xe exposes total/estimated used bytes. On i915 only total is used: unallocated
-space can equal total without CAP_PERFMON/CAP_SYS_ADMIN, so reporting zero used
-would be false. No capability is added to get that counter.
+Both i915 and Xe report only total VRAM here; used bytes remain null. Without
+CAP_PERFMON/CAP_SYS_ADMIN the kernel can hide usage while the query succeeds:
+Xe can return zero used even for busy VRAM. Query success and zero do not prove
+that the counter is available. The agent does not yet verify counter availability,
+and adds no capability to obtain it.
 
 Queries require existing access to the verified render node. The metrics service's
 `DevicePolicy=closed` remains unchanged; a default installation can discover a GPU
@@ -137,8 +139,9 @@ per-process fdinfo and GPU frequency are not substituted for whole-card activity
    worker account separately, using the node's existing non-root group.
 3. Set `min_vram_bytes: 0` for integrated graphics or unavailable memory accounting.
    This explicitly skips the VRAM headroom check, without reporting/reserving any
-   VRAM. A positive value requires dedicated Xe memory with available total/used
-   counters; unknown/i915/shared accounting fails closed.
+   VRAM. A positive value requires trustworthy dedicated total/used counters.
+   Since used bytes remain unavailable for both i915 and Xe, positive Intel
+   requirements currently fail closed with `GPU_STATE_UNKNOWN`.
 4. Use a digest-pinned image with compatible Intel Graphics Compute Runtime
    (Level Zero/OpenCL) and SYCL runtime/compiler if the workload requires it.
    Host kernel driver, GPU and image runtime must be mutually compatible.
@@ -179,8 +182,9 @@ Sources:
   `min_vram_bytes: 0`; run `sycl-ls`/a small real Level Zero or OpenCL computation.
   Verify output and that only the selected render node is present/accessible.
 - Reject another GPU, changed node mapping, missing group permissions, removed
-  allowlist and absent Intel opt-in. Test positive Xe headroom and i915/shared
-  refusal. Verify no primary node, kfd, privileged or extra device access.
+  allowlist and absent Intel opt-in. Verify positive VRAM requirements are refused
+  for both i915 and Xe, including Xe queries returning zero used. Verify no
+  primary node, kfd, privileged or extra device access.
 - Check CPU/RAM task telemetry, cancel/timeout, drain/resume, worker restart and
   ambiguous Docker start/create recovery; run CPU/NVIDIA/AMD regressions.
 
