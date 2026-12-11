@@ -116,7 +116,7 @@ func TestMemoryRegionsNeverExposeSystemRAMAsVRAM(t *testing.T) {
 		binary.NativeEndian.PutUint64(r[8:], 8<<30)
 		binary.NativeEndian.PutUint64(r[16:], 2<<30)
 		m := parseMemory(data, driver)
-		if m.Kind != "dedicated" || *m.Total != 8<<30 || (driver == "i915" && m.Used != nil) || (driver == "xe" && (m.Used == nil || *m.Used != 2<<30)) {
+		if m.Kind != "dedicated" || *m.Total != 8<<30 || m.Used != nil {
 			t.Fatalf("%s: %+v", driver, m)
 		}
 		binary.NativeEndian.PutUint32(data, 1)
@@ -135,5 +135,19 @@ func TestMemoryRegionsNeverExposeSystemRAMAsVRAM(t *testing.T) {
 	}
 	if ReadMemory("/dev/null", "xe").Kind != "unknown" || ReadMemory("/missing", "i915").Total != nil {
 		t.Fatal("missing/wrong node")
+	}
+}
+
+// Xe returns a successful query with used=0 when the kernel hides usage from
+// unprivileged callers. That must never become evidence of free VRAM.
+func TestXeMemoryUsageDoesNotTreatHiddenZeroAsFreeVRAM(t *testing.T) {
+	data := make([]byte, 8+88)
+	binary.NativeEndian.PutUint32(data, 1)
+	region := data[8:]
+	binary.NativeEndian.PutUint16(region, 1)
+	binary.NativeEndian.PutUint64(region[8:], 8<<30)
+	m := parseMemory(data, "xe")
+	if m.Kind != "dedicated" || m.Total == nil || *m.Total != 8<<30 || m.Used != nil {
+		t.Fatalf("hidden usage must remain unavailable with known total: %+v", m)
 	}
 }

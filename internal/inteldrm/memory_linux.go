@@ -22,8 +22,9 @@ type Memory struct {
 func unknownMemory() Memory { return Memory{Kind: "unknown"} }
 
 // ReadMemory uses only the bounded read-only DRM memory-region query. It does
-// not grant the caller new device access. i915 free-space accounting needs
-// CAP_PERFMON/CAP_SYS_ADMIN, so used bytes are deliberately unavailable there.
+// not grant the caller new device access. Both i915 and Xe can hide usage
+// without CAP_PERFMON/CAP_SYS_ADMIN while the query still succeeds. Until counter
+// availability is verified, used bytes stay unavailable, including a reported zero.
 func ReadMemory(path, driver string) Memory {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -106,7 +107,7 @@ func parseMemory(data []byte, driver string) Memory {
 	if n < 1 || n > 128 || len(data) != header+n*88 {
 		return unknownMemory()
 	}
-	var total, used uint64
+	var total uint64
 	seen := map[uint32]bool{}
 	for i := 0; i < n; i++ {
 		r := data[header+i*88 : header+(i+1)*88]
@@ -127,16 +128,11 @@ func parseMemory(data []byte, driver string) Memory {
 			return unknownMemory()
 		}
 		total += t
-		if driver == "xe" {
-			used += u
-		}
 	}
 	if total == 0 {
 		return Memory{Kind: "shared"}
 	}
-	m := Memory{Kind: "dedicated", Total: &total}
-	if driver == "xe" {
-		m.Used = &used
-	}
-	return m
+	// Query success does not prove that the kernel disclosed usage. In
+	// particular, Xe can return zero for busy VRAM when perfmon_capable() is false.
+	return Memory{Kind: "dedicated", Total: &total}
 }
