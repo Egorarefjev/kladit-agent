@@ -133,9 +133,29 @@ use an os.Root anchor, no-follow/private regular checks, exclusive retained floc
 file fsync, atomic rename and directory fsync. Each JSON record is capped at 256 KiB,
 including the bounded wire spec, local bindings, runtime metadata and pending log chunk.
 HTML escaping is disabled for these private JSON files; wire/policy limits are unchanged.
-Missing/corrupt state never invents
-a new generation. History is bounded to 1024 tombstones; no automatic state wipe.
+Missing or corrupt state never creates a new generation.
 Update/uninstall require completed drain and a retained maintenance lease.
+
+## Queue readiness
+
+Jobs sync v1 uses the existing `capabilities` list. A backend that ignores these
+strings can continue direct dispatch. Queue dispatch requires support on both sides.
+The worker keeps no local waiting queue.
+
+- `jobs.queue.v1` advertises support even while an attempt is active. Drain retains
+  only `jobs.execute.v1`.
+- `jobs.queue.idle.v1` applies to one sync. Local policy must allow execution,
+  runtime preflight must pass, the journal must have space and the current attempt
+  must be empty. A lost terminal ACK keeps the attempt current. The worker checks
+  capacity again on the first sync after saving that ACK.
+- `jobs.queue.history_full.v1` replaces idle when the history reaches 1024
+  `.done-` entries or the journal directory reaches 1028 entries in total.
+  A directory read error suppresses both signals and produces a local diagnostic.
+
+The worker checks the same bounds again when accepting a new assignment. Reaching
+a limit leaves reports, ACKs, log delivery and result reads available under their
+usual permissions. Preserve the journal and reconcile the generation with the
+operator before retirement. Deleting history can defeat replay protection.
 
 ## Cancellation and runtime timeout
 

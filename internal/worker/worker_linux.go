@@ -19,6 +19,24 @@ type syncResult struct {
 	err      error
 }
 
+// Only the supervisor reads the journal. A free slot still requires a successful
+// runtime preflight in the outgoing sync task before advertising idle.
+func (j *journal) prepareQueueSync(request *connection.JobsRequest, log io.Writer) bool {
+	if !request.ExecuteAllowed || j.state.Current != nil {
+		return false
+	}
+	if err := j.checkHistoryBound(); err != nil {
+		var full historyFullError
+		if errors.As(err, &full) {
+			request.Capabilities = append(request.Capabilities, connection.QueueHistoryFullCapability)
+		} else {
+			fmt.Fprintln(log, "Worker history unavailable, queue intake paused")
+		}
+		return false
+	}
+	return true
+}
+
 // Run owns all journal mutations. One bounded outgoing sync runs independently so
 // a blocked API request cannot delay the local timeout/stop observer.
 func Run(ctx context.Context, options Options) error {
@@ -145,14 +163,21 @@ func Run(ctx context.Context, options Options) error {
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
-			request := connection.JobsRequest{Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version, Capabilities: []string{"jobs.execute.v1", connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability}, ExecuteAllowed: allowed && !j.draining(), PreflightOK: false}
-			if policyErr == nil && p.AllowIntelSharedGPU {
-				request.Capabilities = append(request.Capabilities, connection.IntelExecutionCapability)
+			request := connection.JobsRequest{
+				Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version,
+				ExecuteAllowed: allowed && !j.draining(),
+				Capabilities:   []string{"jobs.execute.v1"},
 			}
-			if j.draining() {
-				request.Capabilities = []string{"jobs.execute.v1"}
+			if !j.draining() {
+				request.Capabilities = append(request.Capabilities, connection.ResultReadCapability,
+					connection.ResultStreamCapability, connection.TelemetryCapability,
+					connection.AMDExecutionCapability, connection.QueueCapability)
+				if policyErr == nil && p.AllowIntelSharedGPU {
+					request.Capabilities = append(request.Capabilities, connection.IntelExecutionCapability)
+				}
 			}
-			if r := j.state.Current; r != nil && !r.Acked {
+			queueSlot := j.prepareQueueSync(&request, log)
+			if r != nil && !r.Acked {
 				report := r.Report
 				request.Report = &report
 			}
@@ -173,6 +198,9 @@ func Run(ctx context.Context, options Options) error {
 				// Probe in the sync task: a stalled Docker daemon must not block local stop/timeout observations.
 				if request.ExecuteAllowed {
 					request.PreflightOK = preflight(ctx, localPolicy, options.StatePath, options.DockerSocket) == nil
+					if queueSlot && request.PreflightOK {
+						request.Capabilities = append(request.Capabilities, connection.QueueIdleCapability)
+					}
 					if telemetryRecord != nil {
 						request.Telemetry = collectJobTelemetry(ctx, docker, options, telemetryRecord)
 					}

@@ -113,6 +113,11 @@ per-job/GPU checks. Enable execution only after checking the intended backend, D
 and host-reboot recovery. Local policy, private journal, execution/logs/
 results/maintenance contracts: [WORKER.md](WORKER.md).
 
+[Queue readiness](WORKER.md#queue-readiness) uses optional capability strings in
+the same request. Check the current sync for both `jobs.queue.v1` and
+`jobs.queue.idle.v1` before assigning queued work. The response and assignment
+formats are unchanged.
+
 ## AMD and attempt telemetry extension
 
 AMD snapshots retain the existing GPU shape and use `AMD-<16 lowercase hex>`
