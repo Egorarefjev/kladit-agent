@@ -13,16 +13,6 @@ import (
 
 const mib = 1 << 20
 
-type GPU struct {
-	UUID               string  `json:"uuid,omitempty"`
-	Index              uint64  `json:"index"`
-	Name               string  `json:"name"`
-	UtilizationPercent *uint64 `json:"utilization_percent"`
-	VRAMTotalBytes     *uint64 `json:"vram_total_bytes"`
-	VRAMUsedBytes      *uint64 `json:"vram_used_bytes"`
-	TemperatureCelsius *uint64 `json:"temperature_celsius"`
-}
-
 func readNvidiaGPUs(ctx context.Context) []GPU {
 	output, err := nvidia.Query(ctx, "--query-gpu=uuid,index,name,utilization.gpu,memory.total,memory.used,temperature.gpu")
 	if err != nil {

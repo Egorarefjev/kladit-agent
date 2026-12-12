@@ -5,70 +5,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Egorarefjev/kladit-agent/internal/drm"
 	"github.com/Egorarefjev/kladit-agent/internal/metrics"
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
+	"github.com/Egorarefjev/kladit-agent/internal/sysfs"
 )
 
-// Persist the host device identity, not merely its reusable /dev name.
-type amdNode struct {
-	Device uint64 `json:"device"`
-	Inode  uint64 `json:"inode"`
-	Rdev   uint64 `json:"rdev"`
-	GID    uint32 `json:"gid"`
-}
 type amdBinding struct {
-	UUID       string  `json:"uuid"`
-	BDF        string  `json:"bdf"`
-	RenderNode string  `json:"render_node"`
-	Render     amdNode `json:"render"`
-	KFD        amdNode `json:"kfd"`
+	UUID       string     `json:"uuid"`
+	BDF        string     `json:"bdf"`
+	RenderNode string     `json:"render_node"`
+	Render     deviceNode `json:"render"`
+	KFD        deviceNode `json:"kfd"`
 }
 
 var amdCardName = regexp.MustCompile(`^card[0-9]+$`)
-var renderName = regexp.MustCompile(`^renderD[0-9]+$`)
 var pciBDF = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
 
-func readAMDHostAttribute(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(b) > 4096 {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-func statAMDNode(path string) (amdNode, error) {
-	f, err := os.Lstat(path)
-	if err != nil || f.Mode()&os.ModeCharDevice == 0 || f.Mode()&os.ModeSymlink != 0 {
-		return amdNode{}, fmt.Errorf("GPU_STATE_UNKNOWN")
-	}
-	s, ok := f.Sys().(*syscall.Stat_t)
-	if !ok || s.Uid != 0 || s.Nlink != 1 || (f.Mode().Perm()&0060 != 0060 && f.Mode().Perm()&0006 != 0006) || (s.Gid == 0 && f.Mode().Perm()&0006 != 0006) {
-		return amdNode{}, fmt.Errorf("GPU_STATE_UNKNOWN")
-	}
-	return amdNode{uint64(s.Dev), s.Ino, uint64(s.Rdev), s.Gid}, nil
-}
 func (a amdBinding) valid() bool {
-	if !policy.ValidGPUIdentity(a.UUID) || !strings.HasPrefix(a.UUID, "AMD-") || !pciBDF.MatchString(a.BDF) || filepath.Dir(a.RenderNode) != "/dev/dri" || !renderName.MatchString(filepath.Base(a.RenderNode)) {
+	if !policy.ValidGPUIdentity(a.UUID) || !strings.HasPrefix(a.UUID, "AMD-") || !pciBDF.MatchString(a.BDF) {
 		return false
 	}
-	minor, err := strconv.ParseUint(strings.TrimPrefix(filepath.Base(a.RenderNode), "renderD"), 10, 32)
-	major := (a.Render.Rdev>>8)&0xfff | (a.Render.Rdev>>32)&0xfffff000
-	actualMinor := a.Render.Rdev&0xff | (a.Render.Rdev>>12)&0xffffff00
-	return err == nil && minor >= 128 && major == 226 && actualMinor == minor && a.Render.Inode != 0 && a.KFD.Inode != 0 && a.KFD.Rdev != 0
+	return validRenderNode(a.RenderNode, a.Render) && a.KFD.Inode != 0 && a.KFD.Rdev != 0
 }
 func (a amdBinding) current() bool {
 	b, err := resolveAMD(a.UUID, "/sys/class/drm")
@@ -87,7 +53,7 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 			continue
 		}
 		device := filepath.Join(root, e.Name(), "device")
-		id, err := strconv.ParseUint(strings.TrimPrefix(readAMDHostAttribute(filepath.Join(device, "unique_id")), "0x"), 16, 64)
+		id, err := strconv.ParseUint(strings.TrimPrefix(sysfs.ReadAttribute(filepath.Join(device, "unique_id")), "0x"), 16, 64)
 		if err != nil || id == 0 || fmt.Sprintf("AMD-%016x", id) != uuid {
 			continue
 		}
@@ -96,7 +62,7 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 		}
 		found = true
 		driver, err := os.Readlink(filepath.Join(device, "driver"))
-		if err != nil || filepath.Base(driver) != "amdgpu" || readAMDHostAttribute(filepath.Join(device, "vendor")) != "0x1002" {
+		if err != nil || filepath.Base(driver) != "amdgpu" || sysfs.ReadAttribute(filepath.Join(device, "vendor")) != "0x1002" {
 			return amdBinding{}, unknown
 		}
 		physical, err := filepath.EvalSymlinks(device)
@@ -110,7 +76,7 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 			return amdBinding{}, unknown
 		}
 		for _, n := range nodes {
-			if renderName.MatchString(n.Name()) {
+			if drm.IsRenderName(n.Name()) {
 				if selected.RenderNode != "" {
 					return amdBinding{}, unknown
 				}
@@ -119,7 +85,7 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 		}
 		// A display-enabled card is not a dedicated compute resource.
 		for _, c := range entries {
-			if strings.HasPrefix(c.Name(), e.Name()+"-") && readAMDHostAttribute(filepath.Join(root, c.Name(), "enabled")) != "disabled" {
+			if strings.HasPrefix(c.Name(), e.Name()+"-") && sysfs.ReadAttribute(filepath.Join(root, c.Name(), "enabled")) != "disabled" {
 				return amdBinding{}, unknown
 			}
 		}
@@ -127,11 +93,11 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 	if !found {
 		return amdBinding{}, unknown
 	}
-	selected.Render, err = statAMDNode(selected.RenderNode)
+	selected.Render, err = statDeviceNode(selected.RenderNode)
 	if err != nil {
 		return amdBinding{}, unknown
 	}
-	selected.KFD, err = statAMDNode("/dev/kfd")
+	selected.KFD, err = statDeviceNode("/dev/kfd")
 	if err != nil || !selected.valid() {
 		return amdBinding{}, unknown
 	}

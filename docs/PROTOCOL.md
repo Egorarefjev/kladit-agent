@@ -131,3 +131,24 @@ The assignment token is transport authentication, not owner-visible telemetry.
 Best-effort samples neither advance lifecycle sequence nor change ACK handling.
 Stale, reordered and invalidly bound samples are ignored. See
 [GPU support](GPU_SUPPORT.md) for semantics and release verification.
+
+## Intel extension
+
+Intel appends devices after NVIDIA/AMD, without changing NVIDIA indices. Optional
+`driver` (`i915`/`xe`), `identity_kind` (`pci`) and `memory_kind`
+(`shared`/`dedicated`/`unknown`) describe Intel readings. `uuid` carries the
+server-local `INTEL-PCI-…` identity defined in [GPU support](GPU_SUPPORT.md#intel-i915-and-xe),
+not a hardware serial. Missing identity never binds history or Jobs. Unavailable
+utilization/VRAM/temperature remain null; shared system RAM is never VRAM.
+Intel used VRAM stays null for i915 and Xe: successful queries can hide usage
+without perfmon privileges, so a returned zero is not trusted as an idle counter.
+
+`jobs.gpu.intel.shared.v1` is advertised only with the explicit local worker-policy
+`allow_intel_shared_gpu: true`; selected IDs still require the local `gpus`
+allowlist. Only this Intel profile accepts `min_vram_bytes: 0`, meaning no VRAM
+headroom check or reservation. Positive Intel VRAM requirements currently fail
+closed because trustworthy used VRAM is unavailable. NVIDIA/AMD retain positive
+requirements and their existing preflight. Intel runtime/visibility variables are reserved. Optional
+per-attempt CPU/RAM telemetry is unchanged; Intel GPU task usage is not reported.
+Deploy the accepting backend before this agent. Old wire/configuration profiles
+remain accepted; new Intel fields must not be sent to old backends.
