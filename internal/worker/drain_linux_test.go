@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,8 +155,15 @@ func TestDrainSyncDisablesDispatchAndRequiresExplicitResume(t *testing.T) {
 			t.Error("invalid drain handshake")
 		}
 		if resumed.Load() {
-			if !request.ExecuteAllowed || len(request.Capabilities) != 5 {
-				t.Error("resume did not restore capabilities")
+			if !request.ExecuteAllowed {
+				t.Error("resume did not restore execution")
+			}
+			for _, capability := range []string{"jobs.execute.v1", connection.ResultReadCapability,
+				connection.ResultStreamCapability, connection.TelemetryCapability,
+				connection.AMDExecutionCapability, connection.QueueCapability} {
+				if !slices.Contains(request.Capabilities, capability) {
+					t.Errorf("resume did not restore %s", capability)
+				}
 			}
 		} else if request.ExecuteAllowed || request.PreflightOK || len(request.Capabilities) != 1 || request.Capabilities[0] != "jobs.execute.v1" {
 			t.Error("drain advertised new work/read permission")

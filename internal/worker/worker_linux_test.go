@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,9 @@ func TestJournalRestartLockACKAndTombstone(t *testing.T) {
 	}
 	if j.state.Current != nil {
 		t.Fatal("terminal ACK did not close report")
+	}
+	if !j.prepareQueueSync(&connection.JobsRequest{ExecuteAllowed: true}, t.Output()) {
+		t.Fatal("terminal ACK did not restore queue capacity")
 	}
 	// Backend replay, even after ACK, must reuse exactly the old terminal event.
 	if err = j.accept(connection.JobsResponse{Assignment: &a}); err != nil {
@@ -268,7 +272,7 @@ func TestSupervisorRechecksPermissionAndReleasesLock(t *testing.T) {
 		if json.Unmarshal(data, &saved) != nil || saved.Generation != request.WorkerGeneration {
 			t.Error("non-durable generation")
 		}
-		if request.PreflightOK {
+		if request.PreflightOK || slices.Contains(request.Capabilities, connection.QueueIdleCapability) {
 			t.Error("unavailable runtime advertised execution readiness")
 		}
 		calls <- request
@@ -371,6 +375,9 @@ func TestSupervisorReplaysLegacyReportWithDisabledPolicy(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 			return
+		}
+		if !slices.Contains(request.Capabilities, connection.QueueCapability) || slices.Contains(request.Capabilities, connection.QueueIdleCapability) {
+			t.Error("pending terminal report must advertise queue support without idle")
 		}
 		if request.ExecuteAllowed || request.Report == nil || *request.Report != original {
 			t.Error("legacy report changed or permission enabled")
