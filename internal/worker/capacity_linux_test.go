@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -49,7 +50,7 @@ func assertCapacityBlock(t *testing.T, got *connection.JobCapacity, cpu, memory,
 }
 
 func TestBuildCapacityUsesPolicyAndHostBounds(t *testing.T) {
-	block := buildCapacity(capacityPolicy(500, 4096, 100))
+	block := buildCapacity(context.Background(), capacityPolicy(500, 4096, 100))
 	if block == nil {
 		t.Fatal("reliable host produced no capacity")
 	}
@@ -67,12 +68,12 @@ func TestBuildCapacityUsesPolicyAndHostBounds(t *testing.T) {
 		t.Fatalf("capacity wire shape lost: %s %v", data, err)
 	}
 	p := capacityPolicy(9007199254740991, 4096, 100)
-	block = buildCapacity(p)
+	block = buildCapacity(context.Background(), p)
 	if block == nil || block.CPUMillis != uint64(runtime.NumCPU())*1000 {
 		t.Fatal("cpu quota not bounded by available processors")
 	}
 	p.MinFreeMemoryBytes = 1 << 50
-	if buildCapacity(p) != nil {
+	if buildCapacity(context.Background(), p) != nil {
 		t.Fatal("memory below the local threshold produced capacity")
 	}
 }
@@ -80,7 +81,7 @@ func TestBuildCapacityUsesPolicyAndHostBounds(t *testing.T) {
 func TestAttachCapacityRespectsRequestBound(t *testing.T) {
 	p := capacityPolicy(500, 4096, 100)
 	request := connection.JobsRequest{Version: 1, WorkerGeneration: "12345678-1234-4234-8234-123456789abc", AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", connection.QueueCapability, connection.QueueIdleCapability, connection.CapacityCapability}, ExecuteAllowed: true, PreflightOK: true}
-	attachCapacity(&request, p)
+	attachCapacity(context.Background(), &request, p)
 	if request.Capacity == nil {
 		t.Fatal("capacity not attached to a fitting request")
 	}
@@ -89,7 +90,7 @@ func TestAttachCapacityRespectsRequestBound(t *testing.T) {
 	}
 	oversized := request
 	oversized.Report = &connection.JobReport{AttemptID: "12345678-1234-4234-8234-123456789abc", SpecHash: strings.Repeat("a", 64), AssignmentToken: strings.Repeat("b", 43), Event: connection.JobEvent{Seq: 1, State: "preparing", Reason: strings.Repeat("x", 17000)}}
-	attachCapacity(&oversized, p)
+	attachCapacity(context.Background(), &oversized, p)
 	if oversized.Capacity != nil {
 		t.Fatal("capacity sent beyond the 16 KiB bound")
 	}
@@ -279,5 +280,257 @@ func TestSupervisorCapacityWaitsForIdleWorker(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("supervisor did not stop")
+	}
+}
+
+func writeFakeTool(t *testing.T, name, script string) {
+	t.Helper()
+	bin := privateDir(t)
+	if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+}
+
+func fakeDeviceStat(t *testing.T, nodes map[string]deviceNode) func(string) (deviceNode, error) {
+	t.Helper()
+	return func(path string) (deviceNode, error) {
+		if node, ok := nodes[path]; ok {
+			return node, nil
+		}
+		return deviceNode{}, fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+}
+
+func TestCapacityGPUsNvidiaFixtures(t *testing.T) {
+	writeFakeTool(t, "nvidia-smi", `#!/bin/sh
+case "$1" in
+ --query-gpu=*) printf '%s\n' "$GPU_ROWS" ;;
+ --query-compute-apps=*) if [ -n "$GPU_PROCESSES" ]; then printf '%s\n' "$GPU_PROCESSES"; fi ;;
+ *) exit 1 ;;
+esac
+`)
+	const idle = "GPU-3f1a9b2c-0d4e-5f60-8192-a3b4c5d6e7f8"
+	t.Setenv("GPU_ROWS", strings.Join([]string{
+		idle + ", 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-busy-util, 4096, 8, 10, Disabled, Disabled, Default",
+		"GPU-busy-memory, 4096, 100, 0, Disabled, Disabled, Default",
+		"GPU-display, 4096, 8, 0, Enabled, Disabled, Default",
+		"GPU-mig, 4096, 8, 0, Disabled, Enabled, Default",
+		"GPU-unknown-memory, N/A, 8, 0, Disabled, Disabled, Default",
+		"GPU-duplicate, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-duplicate, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-compute-busy, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-not-allowlisted, 4096, 8, 0, Disabled, Disabled, Default",
+	}, "\n"))
+	t.Setenv("GPU_PROCESSES", "GPU-compute-busy, 123\nGPU-not-allowlisted, 456")
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUIdleMemoryBytes = 16 << 20
+	p.GPUs = []string{idle, "GPU-busy-util", "GPU-busy-memory", "GPU-display", "GPU-mig", "GPU-unknown-memory", "GPU-duplicate", "GPU-compute-busy", "GPU-missing", intelID, "not-a-gpu"}
+	gpus := capacityGPUs(context.Background(), p, privateDir(t), statDeviceNode)
+	if len(gpus) != 1 {
+		t.Fatalf("unexpected NVIDIA capacity: %+v", gpus)
+	}
+	free := uint64((4096 - 8) * (1 << 20))
+	if gpus[0].UUID != idle || gpus[0].Vendor != "nvidia" || gpus[0].FreeVRAMBytes == nil || *gpus[0].FreeVRAMBytes != free {
+		t.Fatalf("unexpected NVIDIA capacity entry: %+v", gpus[0])
+	}
+}
+
+// amdCardFixture builds one fake amdgpu sysfs card: root/<card>/device links to
+// a physical directory carrying the BDF name, identity and requested attributes.
+func amdCardFixture(t *testing.T, root, card, bdf, uniqueID string, attrs map[string]string) {
+	t.Helper()
+	physical := filepath.Join(root, "pci", bdf)
+	if err := os.MkdirAll(filepath.Join(physical, "drm", "renderD128"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range attrs {
+		path := filepath.Join(physical, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/sys/bus/pci/drivers/amdgpu", filepath.Join(physical, "driver")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, card), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(physical, filepath.Join(root, card, "device")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCapacityGPUsAMDFixtures(t *testing.T) {
+	writeFakeTool(t, "amd-smi", `#!/bin/sh
+case "$1" in
+ version) printf '%s\n' "$AMD_VERSION" ;;
+ list) case "$3" in
+  0000:03:00.0) printf '%s\n' '[{"gpu":0,"bdf":"0000:03:00.0","partition_id":0}]' ;;
+  0000:06:00.0) printf '%s\n' '[{"gpu":1,"bdf":"0000:06:00.0","partition_id":0}]' ;;
+  *) exit 1 ;;
+ esac ;;
+ process) case "$3" in
+  0000:03:00.0) printf '%s\n' '[{"gpu":0,"process_list":[{"process_info":"No running processes detected"}]}]' ;;
+  0000:06:00.0) printf '%s\n' '[{"gpu":1,"process_list":[{"process_info":{"pid":4242,"name":"train"}}]}]' ;;
+  *) exit 1 ;;
+ esac ;;
+ *) exit 1 ;;
+esac
+`)
+	t.Setenv("AMD_VERSION", "27.0.0")
+	root := privateDir(t)
+	idleAttrs := map[string]string{
+		"unique_id":           "0000000000000001",
+		"vendor":              "0x1002",
+		"gpu_busy_percent":    "0",
+		"mem_info_vram_total": "8589934592",
+		"mem_info_vram_used":  "8388608",
+	}
+	amdCardFixture(t, root, "card3", "0000:03:00.0", "0000000000000001", idleAttrs)
+	busyMemory := map[string]string{"unique_id": "0000000000000002", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "1073741824"}
+	amdCardFixture(t, root, "card4", "0000:04:00.0", "0000000000000002", busyMemory)
+	busyUtil := map[string]string{"unique_id": "0000000000000003", "vendor": "0x1002", "gpu_busy_percent": "50", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
+	amdCardFixture(t, root, "card5", "0000:05:00.0", "0000000000000003", busyUtil)
+	processBusy := map[string]string{"unique_id": "0000000000000004", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
+	amdCardFixture(t, root, "card6", "0000:06:00.0", "0000000000000004", processBusy)
+	duplicate := map[string]string{"unique_id": "0000000000000005", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
+	amdCardFixture(t, root, "card7", "0000:07:00.0", "0000000000000005", duplicate)
+	amdCardFixture(t, root, "card8", "0000:08:00.0", "0000000000000005", duplicate)
+	noSensor := map[string]string{"unique_id": "0000000000000006", "vendor": "0x1002", "gpu_busy_percent": "N/A", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
+	amdCardFixture(t, root, "card9", "0000:09:00.0", "0000000000000006", noSensor)
+	displayAttrs := map[string]string{"unique_id": "0000000000000008", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
+	amdCardFixture(t, root, "card10", "0000:0a:00.0", "0000000000000008", displayAttrs)
+	if err := os.MkdirAll(filepath.Join(root, "card10-DP-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "card10-DP-1", "enabled"), []byte("enabled\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stat := fakeDeviceStat(t, map[string]deviceNode{
+		"/dev/dri/renderD128": {1, 2, 226<<8 | 128, 109},
+		"/dev/kfd":            {1, 3, 234 << 8, 110},
+	})
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUIdleMemoryBytes = 16 << 20
+	p.GPUs = []string{"AMD-0000000000000001", "AMD-0000000000000002", "AMD-0000000000000003", "AMD-0000000000000004", "AMD-0000000000000005", "AMD-0000000000000006", "AMD-0000000000000007", "AMD-0000000000000008", intelID, "not-a-gpu"}
+	gpus := capacityGPUs(context.Background(), p, root, stat)
+	if len(gpus) != 1 {
+		t.Fatalf("unexpected AMD capacity: %+v", gpus)
+	}
+	free := uint64(8589934592 - 8388608)
+	if gpus[0].UUID != "AMD-0000000000000001" || gpus[0].Vendor != "amd" || gpus[0].FreeVRAMBytes == nil || *gpus[0].FreeVRAMBytes != free {
+		t.Fatalf("unexpected AMD capacity entry: %+v", gpus[0])
+	}
+	data, err := json.Marshal(gpus)
+	if err != nil || strings.Contains(string(data), root) || strings.Contains(string(data), "0000:0") {
+		t.Fatalf("AMD capacity leaked local data: %s %v", data, err)
+	}
+	t.Setenv("AMD_VERSION", "26.2.0")
+	if gpus = capacityGPUs(context.Background(), p, root, stat); len(gpus) != 0 {
+		t.Fatalf("unsupported ROCm library reported cards: %+v", gpus)
+	}
+}
+
+func TestCapacityGPUsMixedVendorsAndBounds(t *testing.T) {
+	writeFakeTool(t, "nvidia-smi", `#!/bin/sh
+case "$1" in
+ --query-gpu=*) printf '%s\n' "$GPU_ROWS" ;;
+ --query-compute-apps=*) exit 0 ;;
+ *) exit 1 ;;
+esac
+`)
+	const nvidia = "GPU-mixed-nvidia"
+	t.Setenv("GPU_ROWS", nvidia+", 4096, 8, 0, Disabled, Disabled, Default")
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUIdleMemoryBytes = 16 << 20
+	p.GPUs = []string{nvidia, "AMD-0000000000000009", intelID, nvidia, "not-a-gpu"}
+	gpus := capacityGPUs(context.Background(), p, privateDir(t), statDeviceNode)
+	if len(gpus) != 1 || gpus[0].UUID != nvidia || gpus[0].Vendor != "nvidia" {
+		t.Fatalf("mixed-vendor capacity leaked disallowed entries: %+v", gpus)
+	}
+	var many []string
+	var rows []string
+	for i := range 17 {
+		id := fmt.Sprintf("GPU-cap-%02d", i)
+		many = append(many, id)
+		rows = append(rows, id+", 4096, 8, 0, Disabled, Disabled, Default")
+	}
+	t.Setenv("GPU_ROWS", strings.Join(rows, "\n"))
+	p.GPUs = many
+	gpus = capacityGPUs(context.Background(), p, privateDir(t), statDeviceNode)
+	if len(gpus) != maxCapacityGPUs {
+		t.Fatalf("GPU list exceeded the wire bound: %d", len(gpus))
+	}
+	for i, gpu := range gpus {
+		if gpu.UUID != fmt.Sprintf("GPU-cap-%02d", i) {
+			t.Fatalf("GPU order changed: %+v", gpus)
+		}
+	}
+}
+
+func TestCapacityGPUsDeadlineKeepsCPU(t *testing.T) {
+	writeFakeTool(t, "nvidia-smi", `#!/bin/sh
+printf '%s\n' "GPU-deadline, 4096, 8, 0, Disabled, Disabled, Default"
+`)
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUs = []string{"GPU-deadline", "AMD-0000000000000001"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gpus := capacityGPUs(ctx, p, privateDir(t), statDeviceNode)
+	if len(gpus) != 0 {
+		t.Fatalf("lost probe deadline reported cards: %+v", gpus)
+	}
+	block := buildCapacity(ctx, p)
+	if block == nil {
+		t.Fatal("CPU capacity was lost with the GPU probe")
+	}
+	if block.GPUs == nil || len(block.GPUs) != 0 {
+		t.Fatalf("deadline failure must keep an explicit empty GPU list: %+v", block.GPUs)
+	}
+	if block.CPUMillis != 500 || block.TimeoutSeconds != 100 {
+		t.Fatalf("CPU bounds changed: %+v", block)
+	}
+}
+
+func TestCapacityBlockJSONHasNoLocalData(t *testing.T) {
+	writeFakeTool(t, "nvidia-smi", `#!/bin/sh
+case "$1" in
+ --query-gpu=*) printf '%s\n' "GPU-json, 4096, 8, 0, Disabled, Disabled, Default" ;;
+ --query-compute-apps=*) exit 0 ;;
+ *) exit 1 ;;
+esac
+`)
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUIdleMemoryBytes = 16 << 20
+	p.GPUs = []string{"GPU-json"}
+	block := buildCapacity(context.Background(), p)
+	if block == nil || len(block.GPUs) != 1 {
+		t.Fatalf("fixture produced no capacity: %+v", block)
+	}
+	data, err := json.Marshal(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, leaked := range []string{"/dev/", "/sys/", "/proc/", "secret", "policy", "input"} {
+		if strings.Contains(text, leaked) {
+			t.Fatalf("capacity block leaked local data: %s", text)
+		}
+	}
+	var parsed struct {
+		GPUs []map[string]json.RawMessage `json:"gpus"`
+	}
+	if json.Unmarshal(data, &parsed) != nil || len(parsed.GPUs) != 1 {
+		t.Fatalf("capacity wire shape lost: %s", text)
+	}
+	for key := range parsed.GPUs[0] {
+		if key != "uuid" && key != "vendor" && key != "free_vram_bytes" {
+			t.Fatalf("unexpected capacity GPU field %q", key)
+		}
 	}
 }

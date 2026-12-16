@@ -1,17 +1,29 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"runtime"
+	"strings"
+	"time"
 
 	"github.com/Egorarefjev/kladit-agent/internal/connection"
 	"github.com/Egorarefjev/kladit-agent/internal/metrics"
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
 )
 
+// capacityProbeTimeout is the single shared deadline for every GPU probe of one
+// capacity block. A card not verified within it is skipped, never guessed.
+const capacityProbeTimeout = 10 * time.Second
+
+// maxCapacityGPUs mirrors the wire bound; the loaded worker policy caps its
+// allowlist at the same number.
+const maxCapacityGPUs = 16
+
 // buildCapacity reports the policy-bounded capacity of an idle worker. Missing or
-// unreliable host data skips the whole block; GPU probing is not part of this step.
-func buildCapacity(p policy.Worker) *connection.JobCapacity {
+// unreliable host data skips the whole block. GPU probing shares one deadline and
+// never replaces the runner's per-job preflight before a container starts.
+func buildCapacity(ctx context.Context, p policy.Worker) *connection.JobCapacity {
 	if arch := runtime.GOARCH; arch != "amd64" && arch != "arm64" {
 		return nil
 	}
@@ -23,19 +35,49 @@ func buildCapacity(p policy.Worker) *connection.JobCapacity {
 	if err != nil || available < p.MinFreeMemoryBytes {
 		return nil
 	}
+	probeCtx, cancel := context.WithTimeout(ctx, capacityProbeTimeout)
+	defer cancel()
 	return &connection.JobCapacity{
 		Arch:           runtime.GOARCH,
 		CPUMillis:      min(p.Limits.CPUMillis, uint64(cpus)*1000),
 		MemoryBytes:    min(p.Limits.MemoryBytes, available),
 		TimeoutSeconds: p.Limits.TimeoutSeconds,
-		GPUs:           []connection.JobCapacityGPU{},
+		GPUs:           capacityGPUs(probeCtx, p, "/sys/class/drm", statDeviceNode),
 	}
+}
+
+// capacityGPUs reports at most maxCapacityGPUs unambiguous, allowlisted and
+// verified NVIDIA/AMD cards. Intel identities stay out of this step. Invalid or
+// duplicated allowlist entries are skipped defensively; a loaded policy already
+// rejects them. The block never carries policy details, paths or utility text.
+func capacityGPUs(ctx context.Context, p policy.Worker, drmRoot string, statNode func(string) (deviceNode, error)) []connection.JobCapacityGPU {
+	var nvidiaIDs, amdIDs []string
+	seen := map[string]bool{}
+	for _, id := range p.GPUs {
+		if seen[id] || !policy.ValidGPUIdentity(id) {
+			continue
+		}
+		seen[id] = true
+		switch {
+		case strings.HasPrefix(id, "GPU-"):
+			nvidiaIDs = append(nvidiaIDs, id)
+		case strings.HasPrefix(id, "AMD-"):
+			amdIDs = append(amdIDs, id)
+		}
+	}
+	gpus := []connection.JobCapacityGPU{}
+	gpus = append(gpus, nvidiaCapacityCards(ctx, p, nvidiaIDs)...)
+	gpus = append(gpus, amdCapacityCards(ctx, p, amdIDs, drmRoot, statNode)...)
+	if len(gpus) > maxCapacityGPUs {
+		gpus = gpus[:maxCapacityGPUs]
+	}
+	return gpus
 }
 
 // attachCapacity adds the block only when the complete request still fits the
 // unchanged 16 KiB sync bound.
-func attachCapacity(request *connection.JobsRequest, p policy.Worker) {
-	block := buildCapacity(p)
+func attachCapacity(ctx context.Context, request *connection.JobsRequest, p policy.Worker) {
+	block := buildCapacity(ctx, p)
 	if block == nil {
 		return
 	}

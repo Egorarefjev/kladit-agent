@@ -206,7 +206,7 @@ func Run(ctx context.Context, options Options) error {
 						request.Capabilities = append(request.Capabilities, connection.QueueIdleCapability)
 					}
 					if capacityWanted && queueSlot && request.PreflightOK {
-						attachCapacity(&request, localPolicy)
+						attachCapacity(ctx, &request, localPolicy)
 					}
 					if telemetryRecord != nil {
 						request.Telemetry = collectJobTelemetry(ctx, docker, options, telemetryRecord)

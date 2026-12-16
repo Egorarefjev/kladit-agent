@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Egorarefjev/kladit-agent/internal/connection"
 	"github.com/Egorarefjev/kladit-agent/internal/drm"
 	"github.com/Egorarefjev/kladit-agent/internal/metrics"
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
@@ -41,6 +42,10 @@ func (a amdBinding) current() bool {
 	return err == nil && a == b
 }
 func resolveAMD(uuid, root string) (amdBinding, error) {
+	return resolveAMDAt(uuid, root, statDeviceNode)
+}
+
+func resolveAMDAt(uuid, root string, statNode func(string) (deviceNode, error)) (amdBinding, error) {
 	unknown := fmt.Errorf("GPU_STATE_UNKNOWN")
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -93,11 +98,11 @@ func resolveAMD(uuid, root string) (amdBinding, error) {
 	if !found {
 		return amdBinding{}, unknown
 	}
-	selected.Render, err = statDeviceNode(selected.RenderNode)
+	selected.Render, err = statNode(selected.RenderNode)
 	if err != nil {
 		return amdBinding{}, unknown
 	}
-	selected.KFD, err = statDeviceNode("/dev/kfd")
+	selected.KFD, err = statNode("/dev/kfd")
 	if err != nil || !selected.valid() {
 		return amdBinding{}, unknown
 	}
@@ -214,6 +219,91 @@ func amdProcessState(data []byte, index int) error {
 	}
 	return fmt.Errorf("GPU_BUSY")
 }
+
+// amdCardProcesses runs the runner's per-card ROCm verification: a bounded list
+// query that must map the BDF to exactly one partition-0 GPU, then the process
+// query for that index. It reports GPU_BUSY or GPU_STATE_UNKNOWN, never details.
+func amdCardProcesses(ctx context.Context, bdf string) error {
+	list, err := amdQuery(ctx, "list", "--gpu", bdf)
+	if err != nil {
+		return err
+	}
+	var devices []struct {
+		GPU       *int   `json:"gpu"`
+		BDF       string `json:"bdf"`
+		Partition *int   `json:"partition_id"`
+	}
+	if json.Unmarshal(list, &devices) != nil || len(devices) != 1 || devices[0].GPU == nil || *devices[0].GPU < 0 || devices[0].BDF != bdf || devices[0].Partition == nil || *devices[0].Partition != 0 {
+		return fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	processes, err := amdQuery(ctx, "process", "--gpu", bdf)
+	if err != nil {
+		return err
+	}
+	return amdProcessState(processes, *devices[0].GPU)
+}
+
+// amdCapacityCards probes allowlisted AMD cards through one batched sysfs
+// metrics pass, the shared ROCm version gate and the runner's per-card
+// device/process verification. A failing card is skipped alone; an unsupported
+// ROCm library, a lost deadline or corrupt output distrusts every AMD card.
+func amdCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmRoot string, statNode func(string) (deviceNode, error)) []connection.JobCapacityGPU {
+	if len(ids) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	// The metrics reader blanks duplicate hardware identities, so they never
+	// match a card here.
+	readings := map[string]metrics.GPU{}
+	for _, g := range metrics.AMDGPUs(ctx, drmRoot) {
+		if g.UUID != "" && allowed[g.UUID] {
+			readings[g.UUID] = g
+		}
+	}
+	type candidate struct {
+		id   string
+		bdf  string
+		free uint64
+	}
+	var candidates []candidate
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		g, ok := readings[id]
+		if !ok || g.UtilizationPercent == nil || *g.UtilizationPercent != 0 || g.VRAMTotalBytes == nil || g.VRAMUsedBytes == nil || *g.VRAMUsedBytes > p.GPUIdleMemoryBytes {
+			continue
+		}
+		a, err := resolveAMDAt(id, drmRoot, statNode)
+		if err != nil {
+			continue
+		}
+		candidates = append(candidates, candidate{id: id, bdf: a.BDF, free: *g.VRAMTotalBytes - *g.VRAMUsedBytes})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	version, err := amdQuery(ctx, "version")
+	if err != nil || !supportedAMDVersion(version) {
+		return nil
+	}
+	gpus := []connection.JobCapacityGPU{}
+	for _, c := range candidates {
+		if ctx.Err() != nil || len(gpus) >= maxCapacityGPUs {
+			break
+		}
+		if err := amdCardProcesses(ctx, c.bdf); err != nil {
+			continue
+		}
+		free := c.free
+		gpus = append(gpus, connection.JobCapacityGPU{UUID: c.id, Vendor: "amd", FreeVRAMBytes: &free})
+	}
+	return gpus
+}
+
 func amdPreflight(ctx context.Context, s jobSpec, p policy.Worker) error {
 	unknown := fmt.Errorf("GPU_STATE_UNKNOWN")
 	a, err := resolveAMD(*s.GPUUUID, "/sys/class/drm")
@@ -240,23 +330,7 @@ func amdPreflight(ctx context.Context, s jobSpec, p policy.Worker) error {
 	if err != nil || !supportedAMDVersion(version) {
 		return unknown
 	}
-	list, err := amdQuery(ctx, "list", "--gpu", a.BDF)
-	if err != nil {
-		return unknown
-	}
-	var devices []struct {
-		GPU       *int   `json:"gpu"`
-		BDF       string `json:"bdf"`
-		Partition *int   `json:"partition_id"`
-	}
-	if json.Unmarshal(list, &devices) != nil || len(devices) != 1 || devices[0].GPU == nil || *devices[0].GPU < 0 || devices[0].BDF != a.BDF || devices[0].Partition == nil || *devices[0].Partition != 0 {
-		return unknown
-	}
-	processes, err := amdQuery(ctx, "process", "--gpu", a.BDF)
-	if err != nil {
-		return unknown
-	}
-	if err = amdProcessState(processes, *devices[0].GPU); err != nil {
+	if err = amdCardProcesses(ctx, a.BDF); err != nil {
 		return err
 	}
 	if ctx.Err() != nil || !a.current() {
