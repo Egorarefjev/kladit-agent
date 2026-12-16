@@ -167,9 +167,12 @@ policy snapshot and the host: CPU is the policy quota bounded by the available
 processors, memory the policy limit bounded by RAM actually available past the local
 free-memory threshold, timeout the policy maximum. `gpus` lists at most 16 allowlisted
 NVIDIA/AMD cards that pass the same idle, identity, device, process and ROCm checks the
-runner applies before create and start; Intel stays out of the block at this step. A
-failing, busy, duplicated or unverified card is skipped alone while CPU and the
-remaining reliable cards stay; all probes share one deadline inside the sync task.
+runner applies before create and start, plus Intel shared cards that require the
+explicit `allow_intel_shared_gpu` opt-in and pass the runner's Intel resolution; their
+`free_vram_bytes` is always null — never a measured zero — and the block promises no
+exclusivity for them. A failing, busy, duplicated or unverified card is skipped alone
+while CPU and the remaining reliable cards stay; all probes share one deadline inside
+the sync task.
 Unreliable CPU/RAM data or no room inside the 16 KiB request bound skips the whole
 block. The flag is decided per response, never persisted and resets on delivery errors
 and drain. Building the block runs inside the bounded sync task and never delays ACKs,
@@ -466,9 +469,9 @@ Before enabling production workloads, verify the intended backend, NVIDIA hardwa
 and host reboot/recovery. CPU Docker tests and NVIDIA fixtures do not establish GPU
 isolation or every power-loss filesystem case. Pool capacity GPU probing is verified
 with fixtures only as well: confirm allowlist filtering, busy/duplicate/unknown-memory
-skips, the AMD ROCm gate and the shared probe deadline on a real NVIDIA/AMD host
-before relying on the block. Development and CI checks are documented in
-[DEVELOPMENT.md](DEVELOPMENT.md#проверки).
+skips, the AMD ROCm gate, the Intel shared null-VRAM entry and the shared probe
+deadline on a real NVIDIA/AMD/Intel host before relying on the block. Development and
+CI checks are documented in [DEVELOPMENT.md](DEVELOPMENT.md#проверки).
 
 ## AMD jobs and per-attempt measurements
 

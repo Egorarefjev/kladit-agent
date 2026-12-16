@@ -327,7 +327,7 @@ esac
 	p := capacityPolicy(500, 4096, 100)
 	p.GPUIdleMemoryBytes = 16 << 20
 	p.GPUs = []string{idle, "GPU-busy-util", "GPU-busy-memory", "GPU-display", "GPU-mig", "GPU-unknown-memory", "GPU-duplicate", "GPU-compute-busy", "GPU-missing", intelID, "not-a-gpu"}
-	gpus := capacityGPUs(context.Background(), p, privateDir(t), statDeviceNode)
+	gpus := capacityGPUs(context.Background(), p, privateDir(t), privateDir(t), statDeviceNode)
 	if len(gpus) != 1 {
 		t.Fatalf("unexpected NVIDIA capacity: %+v", gpus)
 	}
@@ -418,7 +418,7 @@ esac
 	p := capacityPolicy(500, 4096, 100)
 	p.GPUIdleMemoryBytes = 16 << 20
 	p.GPUs = []string{"AMD-0000000000000001", "AMD-0000000000000002", "AMD-0000000000000003", "AMD-0000000000000004", "AMD-0000000000000005", "AMD-0000000000000006", "AMD-0000000000000007", "AMD-0000000000000008", intelID, "not-a-gpu"}
-	gpus := capacityGPUs(context.Background(), p, root, stat)
+	gpus := capacityGPUs(context.Background(), p, root, root, stat)
 	if len(gpus) != 1 {
 		t.Fatalf("unexpected AMD capacity: %+v", gpus)
 	}
@@ -431,8 +431,109 @@ esac
 		t.Fatalf("AMD capacity leaked local data: %s %v", data, err)
 	}
 	t.Setenv("AMD_VERSION", "26.2.0")
-	if gpus = capacityGPUs(context.Background(), p, root, stat); len(gpus) != 0 {
+	if gpus = capacityGPUs(context.Background(), p, root, root, stat); len(gpus) != 0 {
 		t.Fatalf("unsupported ROCm library reported cards: %+v", gpus)
+	}
+}
+
+// intelCardFixture builds one fake Intel DRM card: root/<card>/device links to
+// a physical PCI directory carrying the identity attributes, and root/<render>
+// plus root/char/<226:minor>/device map back to the same physical directory.
+func intelCardFixture(t *testing.T, root, card, bdf, render, device, subDevice, revision, driver string) {
+	t.Helper()
+	physical := filepath.Join(root, "pci", bdf)
+	renderDir := filepath.Join(physical, "drm", render)
+	dev := "226:" + strings.TrimPrefix(render, "renderD")
+	charDir := filepath.Join(root, "char", dev)
+	for _, dir := range []string{renderDir, charDir, filepath.Join(root, card)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, value := range map[string]string{"vendor": "0x8086", "device": device, "subsystem_vendor": "0x8086", "subsystem_device": subDevice, "revision": revision} {
+		if err := os.WriteFile(filepath.Join(physical, name), []byte(value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(renderDir, "dev"), []byte(dev+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []struct{ target, path string }{
+		{"/sys/bus/pci/drivers/" + driver, filepath.Join(physical, "driver")},
+		{physical, filepath.Join(root, card, "device")},
+		{physical, filepath.Join(renderDir, "device")},
+		{renderDir, filepath.Join(root, render)},
+		{physical, filepath.Join(charDir, "device")},
+	} {
+		if err := os.Symlink(l.target, l.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCapacityGPUsIntelSharedFixture(t *testing.T) {
+	root := privateDir(t)
+	chars := filepath.Join(root, "char")
+	intelCardFixture(t, root, "card5", "0000:03:00.0", "renderD128", "0x56a0", "0x1020", "0x08", "xe")
+	// Display sharing is never implicitly allowed, even for Intel shared mode.
+	intelCardFixture(t, root, "card6", "0000:06:00.0", "renderD129", "0x56a1", "0x1020", "0x08", "i915")
+	if err := os.MkdirAll(filepath.Join(root, "card6-DP-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "card6-DP-1", "enabled"), []byte("enabled\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Two entries for one physical device: the shared identity is not
+	// unambiguous, so discovery blanks it and neither entry matches.
+	intelCardFixture(t, root, "card7", "0000:0a:00.0", "renderD130", "0x56a2", "0x1020", "0x08", "xe")
+	if err := os.MkdirAll(filepath.Join(root, "card8"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "pci", "0000:0a:00.0"), filepath.Join(root, "card8", "device")); err != nil {
+		t.Fatal(err)
+	}
+	// A lost character-device mapping fails closed.
+	intelCardFixture(t, root, "card9", "0000:07:00.0", "renderD131", "0x56a3", "0x1020", "0x08", "xe")
+	if err := os.Remove(filepath.Join(chars, "226:131", "device")); err != nil {
+		t.Fatal(err)
+	}
+	// A valid card outside the allowlist is never probed or reported.
+	intelCardFixture(t, root, "card10", "0000:0c:00.0", "renderD132", "0x56a4", "0x1020", "0x08", "xe")
+	stat := fakeDeviceStat(t, map[string]deviceNode{
+		"/dev/dri/renderD128": {1, 2, 226<<8 | 128, 109},
+		"/dev/dri/renderD129": {1, 2, 226<<8 | 129, 109},
+		"/dev/dri/renderD130": {1, 2, 226<<8 | 130, 109},
+		"/dev/dri/renderD131": {1, 2, 226<<8 | 131, 109},
+		"/dev/dri/renderD132": {1, 2, 226<<8 | 132, 109},
+	})
+	p := capacityPolicy(500, 4096, 100)
+	p.AllowIntelSharedGPU = true
+	p.GPUs = []string{intelID, "INTEL-PCI-0000-0a-00-0-56a2-8086-1020-08", "INTEL-PCI-0000-07-00-0-56a3-8086-1020-08", "INTEL-PCI-0000-0d-00-0-56a5-8086-1020-08", "not-a-gpu"}
+	gpus := capacityGPUs(context.Background(), p, root, chars, stat)
+	if len(gpus) != 1 || gpus[0].UUID != intelID || gpus[0].Vendor != "intel" || gpus[0].FreeVRAMBytes != nil {
+		t.Fatalf("unexpected Intel capacity: %+v", gpus)
+	}
+	data, err := json.Marshal(gpus)
+	if err != nil || string(data) != `[{"uuid":"`+intelID+`","vendor":"intel","free_vram_bytes":null}]` {
+		t.Fatalf("Intel capacity wire shape lost: %s %v", data, err)
+	}
+	if strings.Contains(string(data), root) || strings.Contains(string(data), "pci/") {
+		t.Fatalf("Intel capacity leaked local data: %s", data)
+	}
+}
+
+func TestCapacityGPUsIntelRequiresSharedOptIn(t *testing.T) {
+	root := privateDir(t)
+	intelCardFixture(t, root, "card5", "0000:03:00.0", "renderD128", "0x56a0", "0x1020", "0x08", "xe")
+	stat := fakeDeviceStat(t, map[string]deviceNode{"/dev/dri/renderD128": {1, 2, 226<<8 | 128, 109}})
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUs = []string{intelID}
+	if gpus := capacityGPUs(context.Background(), p, root, filepath.Join(root, "char"), stat); len(gpus) != 0 {
+		t.Fatalf("Intel reported without the shared opt-in: %+v", gpus)
+	}
+	p.AllowIntelSharedGPU = true
+	if gpus := capacityGPUs(context.Background(), p, root, filepath.Join(root, "char"), stat); len(gpus) != 1 || gpus[0].FreeVRAMBytes != nil {
+		t.Fatalf("explicit opt-in lost the shared card: %+v", gpus)
 	}
 }
 
@@ -446,12 +547,16 @@ esac
 `)
 	const nvidia = "GPU-mixed-nvidia"
 	t.Setenv("GPU_ROWS", nvidia+", 4096, 8, 0, Disabled, Disabled, Default")
+	root := privateDir(t)
+	intelCardFixture(t, root, "card5", "0000:03:00.0", "renderD128", "0x56a0", "0x1020", "0x08", "xe")
+	stat := fakeDeviceStat(t, map[string]deviceNode{"/dev/dri/renderD128": {1, 2, 226<<8 | 128, 109}})
 	p := capacityPolicy(500, 4096, 100)
 	p.GPUIdleMemoryBytes = 16 << 20
+	p.AllowIntelSharedGPU = true
 	p.GPUs = []string{nvidia, "AMD-0000000000000009", intelID, nvidia, "not-a-gpu"}
-	gpus := capacityGPUs(context.Background(), p, privateDir(t), statDeviceNode)
-	if len(gpus) != 1 || gpus[0].UUID != nvidia || gpus[0].Vendor != "nvidia" {
-		t.Fatalf("mixed-vendor capacity leaked disallowed entries: %+v", gpus)
+	gpus := capacityGPUs(context.Background(), p, root, filepath.Join(root, "char"), stat)
+	if len(gpus) != 2 || gpus[0].UUID != nvidia || gpus[0].Vendor != "nvidia" || gpus[1].UUID != intelID || gpus[1].Vendor != "intel" || gpus[1].FreeVRAMBytes != nil {
+		t.Fatalf("unexpected mixed-vendor capacity: %+v", gpus)
 	}
 	var many []string
 	var rows []string
@@ -462,7 +567,7 @@ esac
 	}
 	t.Setenv("GPU_ROWS", strings.Join(rows, "\n"))
 	p.GPUs = many
-	gpus = capacityGPUs(context.Background(), p, privateDir(t), statDeviceNode)
+	gpus = capacityGPUs(context.Background(), p, root, filepath.Join(root, "char"), stat)
 	if len(gpus) != maxCapacityGPUs {
 		t.Fatalf("GPU list exceeded the wire bound: %d", len(gpus))
 	}
@@ -481,7 +586,7 @@ printf '%s\n' "GPU-deadline, 4096, 8, 0, Disabled, Disabled, Default"
 	p.GPUs = []string{"GPU-deadline", "AMD-0000000000000001"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	gpus := capacityGPUs(ctx, p, privateDir(t), statDeviceNode)
+	gpus := capacityGPUs(ctx, p, privateDir(t), privateDir(t), statDeviceNode)
 	if len(gpus) != 0 {
 		t.Fatalf("lost probe deadline reported cards: %+v", gpus)
 	}
@@ -532,5 +637,63 @@ esac
 		if key != "uuid" && key != "vendor" && key != "free_vram_bytes" {
 			t.Fatalf("unexpected capacity GPU field %q", key)
 		}
+	}
+}
+
+// TestCapacityWireMatchesQ08Fixtures pins the canonical CPU and per-vendor
+// capacity objects to the approved contract fixtures, including the null Intel
+// free VRAM form.
+func TestCapacityWireMatchesQ08Fixtures(t *testing.T) {
+	free := func(v uint64) *uint64 { return &v }
+	cases := []struct {
+		name  string
+		block *connection.JobCapacity
+		want  string
+	}{
+		{"cpu-only",
+			&connection.JobCapacity{Arch: "amd64", CPUMillis: 4000, MemoryBytes: 12884901888, TimeoutSeconds: 7200, GPUs: []connection.JobCapacityGPU{}},
+			`{"arch":"amd64","cpu_millis":4000,"memory_bytes":12884901888,"timeout_seconds":7200,"gpus":[]}`},
+		{"nvidia",
+			&connection.JobCapacity{Arch: "amd64", CPUMillis: 8000, MemoryBytes: 34359738368, TimeoutSeconds: 86400, GPUs: []connection.JobCapacityGPU{
+				{UUID: "GPU-3f1a9b2c-0d4e-5f60-8192-a3b4c5d6e7f8", Vendor: "nvidia", FreeVRAMBytes: free(15032385536)},
+			}},
+			`{"arch":"amd64","cpu_millis":8000,"memory_bytes":34359738368,"timeout_seconds":86400,"gpus":[{"uuid":"GPU-3f1a9b2c-0d4e-5f60-8192-a3b4c5d6e7f8","vendor":"nvidia","free_vram_bytes":15032385536}]}`},
+		{"amd",
+			&connection.JobCapacity{Arch: "arm64", CPUMillis: 2000, MemoryBytes: 17179869184, TimeoutSeconds: 3600, GPUs: []connection.JobCapacityGPU{
+				{UUID: "AMD-0123456789abcdef", Vendor: "amd", FreeVRAMBytes: free(8589934592)},
+			}},
+			`{"arch":"arm64","cpu_millis":2000,"memory_bytes":17179869184,"timeout_seconds":3600,"gpus":[{"uuid":"AMD-0123456789abcdef","vendor":"amd","free_vram_bytes":8589934592}]}`},
+		{"intel-shared",
+			&connection.JobCapacity{Arch: "amd64", CPUMillis: 4000, MemoryBytes: 12884901888, TimeoutSeconds: 7200, GPUs: []connection.JobCapacityGPU{
+				{UUID: intelID, Vendor: "intel"},
+			}},
+			`{"arch":"amd64","cpu_millis":4000,"memory_bytes":12884901888,"timeout_seconds":7200,"gpus":[{"uuid":"INTEL-PCI-0000-03-00-0-56a0-8086-1020-08","vendor":"intel","free_vram_bytes":null}]}`},
+	}
+	for _, c := range cases {
+		data, err := json.Marshal(c.block)
+		if err != nil || string(data) != c.want {
+			t.Errorf("%s capacity wire mismatch: %s (%v)", c.name, data, err)
+		}
+	}
+}
+
+func TestAttachCapacityBlockFullListWithinBound(t *testing.T) {
+	var gpus []connection.JobCapacityGPU
+	for i := range 16 {
+		gpus = append(gpus, connection.JobCapacityGPU{UUID: fmt.Sprintf("INTEL-PCI-0000-%02x-00-0-56a0-8086-1020-08", i), Vendor: "intel"})
+	}
+	block := &connection.JobCapacity{Arch: "amd64", CPUMillis: 4000, MemoryBytes: 12884901888, TimeoutSeconds: 7200, GPUs: gpus}
+	request := connection.JobsRequest{Version: 1, WorkerGeneration: "12345678-1234-4234-8234-123456789abc", AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", connection.CapacityCapability}, ExecuteAllowed: true, PreflightOK: true}
+	attachCapacityBlock(&request, block)
+	if request.Capacity == nil || len(request.Capacity.GPUs) != 16 {
+		t.Fatal("full 16-card list was dropped although the request fits")
+	}
+	if body, err := json.Marshal(request); err != nil || len(body) > 16384 {
+		t.Fatalf("attached full list exceeded the request bound: %d", len(body))
+	}
+	request.Report = &connection.JobReport{AttemptID: "12345678-1234-4234-8234-123456789abc", SpecHash: strings.Repeat("a", 64), AssignmentToken: strings.Repeat("b", 43), Event: connection.JobEvent{Seq: 1, State: "preparing", Reason: strings.Repeat("x", 17000)}}
+	attachCapacityBlock(&request, block)
+	if request.Capacity != nil {
+		t.Fatal("capacity sent beyond the 16 KiB bound with a full list")
 	}
 }

@@ -42,16 +42,17 @@ func buildCapacity(ctx context.Context, p policy.Worker) *connection.JobCapacity
 		CPUMillis:      min(p.Limits.CPUMillis, uint64(cpus)*1000),
 		MemoryBytes:    min(p.Limits.MemoryBytes, available),
 		TimeoutSeconds: p.Limits.TimeoutSeconds,
-		GPUs:           capacityGPUs(probeCtx, p, "/sys/class/drm", statDeviceNode),
+		GPUs:           capacityGPUs(probeCtx, p, "/sys/class/drm", "/sys/dev/char", statDeviceNode),
 	}
 }
 
 // capacityGPUs reports at most maxCapacityGPUs unambiguous, allowlisted and
-// verified NVIDIA/AMD cards. Intel identities stay out of this step. Invalid or
-// duplicated allowlist entries are skipped defensively; a loaded policy already
-// rejects them. The block never carries policy details, paths or utility text.
-func capacityGPUs(ctx context.Context, p policy.Worker, drmRoot string, statNode func(string) (deviceNode, error)) []connection.JobCapacityGPU {
-	var nvidiaIDs, amdIDs []string
+// verified NVIDIA/AMD/Intel cards. Intel entries require the explicit shared
+// opt-in and always carry null free VRAM. Invalid or duplicated allowlist
+// entries are skipped defensively; a loaded policy already rejects them. The
+// block never carries policy details, paths or utility text.
+func capacityGPUs(ctx context.Context, p policy.Worker, drmRoot, charRoot string, statNode func(string) (deviceNode, error)) []connection.JobCapacityGPU {
+	var nvidiaIDs, amdIDs, intelIDs []string
 	seen := map[string]bool{}
 	for _, id := range p.GPUs {
 		if seen[id] || !policy.ValidGPUIdentity(id) {
@@ -63,11 +64,14 @@ func capacityGPUs(ctx context.Context, p policy.Worker, drmRoot string, statNode
 			nvidiaIDs = append(nvidiaIDs, id)
 		case strings.HasPrefix(id, "AMD-"):
 			amdIDs = append(amdIDs, id)
+		case strings.HasPrefix(id, "INTEL-"):
+			intelIDs = append(intelIDs, id)
 		}
 	}
 	gpus := []connection.JobCapacityGPU{}
 	gpus = append(gpus, nvidiaCapacityCards(ctx, p, nvidiaIDs)...)
 	gpus = append(gpus, amdCapacityCards(ctx, p, amdIDs, drmRoot, statNode)...)
+	gpus = append(gpus, intelCapacityCards(ctx, p, intelIDs, drmRoot, charRoot, statNode)...)
 	if len(gpus) > maxCapacityGPUs {
 		gpus = gpus[:maxCapacityGPUs]
 	}
@@ -81,6 +85,12 @@ func attachCapacity(ctx context.Context, request *connection.JobsRequest, p poli
 	if block == nil {
 		return
 	}
+	attachCapacityBlock(request, block)
+}
+
+// attachCapacityBlock drops the whole block instead of truncating a full list
+// or exceeding the unchanged 16 KiB request bound.
+func attachCapacityBlock(request *connection.JobsRequest, block *connection.JobCapacity) {
 	request.Capacity = block
 	if body, err := json.Marshal(request); err != nil || len(body) > 16384 {
 		request.Capacity = nil

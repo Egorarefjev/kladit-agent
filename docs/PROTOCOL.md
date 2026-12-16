@@ -138,8 +138,8 @@ limit. The request is valid only for the next suitable sync, is never stored on 
 resets on delivery errors and drain. The block is never sent to an API that did not
 request it: older APIs reject unknown fields with a permanent 400.
 
-`gpus` reports NVIDIA (`GPU-…`, vendor `nvidia`) and AMD (`AMD-…`, vendor `amd`) cards
-only; Intel identities stay out of the block at this step. A card is included only when
+`gpus` reports NVIDIA (`GPU-…`, vendor `nvidia`), AMD (`AMD-…`, vendor `amd`) and
+Intel (`INTEL-PCI-…`, vendor `intel`) cards. An NVIDIA/AMD card is included only when
 it passes the same checks the runner applies before create and start: allowlist
 membership, an unambiguous hardware identity (duplicated or missing identities are
 skipped), resolved device availability, display-disabled and non-partitioned state,
@@ -147,6 +147,13 @@ zero utilization, used memory at or below the local idle threshold and no comput
 processes (NVIDIA compute apps; AMD additionally through AMD-SMI with the supported
 ROCm library version). `free_vram_bytes` is the card's currently free VRAM, total minus
 used, as a nonnegative safe integer; unknown memory never becomes a permissive zero.
+Intel cards require the explicit local `allow_intel_shared_gpu` opt-in — the same gate
+as `jobs.gpu.intel.shared.v1` — and pass the runner's Intel resolution: a unique PCI
+identity, disabled display connectors and verified DRM and character-device mappings.
+Their `free_vram_bytes` is always `null`: shared devices expose no trustworthy
+dedicated VRAM measurement, null never becomes a measured zero, is never read as
+available bytes and never promises exclusivity; the `min_vram_bytes: 0` profile and
+the per-job Intel preflight still gate execution.
 Collection runs inside the sync task under one shared deadline with batched vendor
 queries; a card that fails, is busy or is not verified before the deadline is skipped
 alone while CPU and the remaining reliable cards stay. Structurally corrupt utility
@@ -155,8 +162,8 @@ policy details, paths, secret names, input IDs or utility text.
 
 The block is advisory: the agent repeats the full per-job GPU preflight before create
 and again before start, so a stale snapshot cannot bypass local checks. Fixtures cover
-the parsing and selection logic; no NVIDIA/AMD hardware verification is part of this
-step.
+the parsing and selection logic; no NVIDIA/AMD/Intel hardware verification is part of
+this step.
 
 ## AMD and attempt telemetry extension
 
