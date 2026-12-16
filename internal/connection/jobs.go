@@ -38,6 +38,13 @@ type JobReport struct {
 	Event           JobEvent `json:"event"`
 }
 
+// Queue capabilities use the existing sync v1 string list.
+const (
+	QueueCapability            = "jobs.queue.v1"
+	QueueIdleCapability        = "jobs.queue.idle.v1"
+	QueueHistoryFullCapability = "jobs.queue.history_full.v1"
+)
+
 // JobsRequest is independent from the metrics POST and its 204 response.
 type JobsRequest struct {
 	Telemetry        *JobTelemetry `json:"telemetry,omitempty"`

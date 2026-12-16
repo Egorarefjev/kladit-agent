@@ -3,10 +3,15 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +52,9 @@ func TestSupervisorReadinessFollowsRuntime(t *testing.T) {
 	for _, ready := range []bool{true, false} {
 		select {
 		case request := <-calls:
+			if !slices.Contains(request.Capabilities, "jobs.queue.v1") || slices.Contains(request.Capabilities, "jobs.queue.idle.v1") != ready {
+				t.Fatalf("unexpected queue readiness: %v", request.Capabilities)
+			}
 			if request.PreflightOK != ready || !request.ExecuteAllowed {
 				t.Fatalf("runtime readiness=%v, permission=%v; want readiness=%v", request.PreflightOK, request.ExecuteAllowed, ready)
 			}
@@ -67,5 +75,84 @@ func TestSupervisorReadinessFollowsRuntime(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("readiness task did not stop")
+	}
+}
+
+func TestQueueHistoryBoundAtTerminalACK(t *testing.T) {
+	for _, test := range []struct {
+		name, prefix string
+		limit        int
+	}{
+		{"tombstones", ".done-", historyLimit},
+		{"directory", "extra-", journalEntryLimit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := privateDir(t)
+			j, err := openJournal(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			request := connection.JobsRequest{ExecuteAllowed: true}
+			if !j.prepareQueueSync(&request, io.Discard) {
+				t.Fatal("empty journal unavailable")
+			}
+			start := 0
+			if test.limit == journalEntryLimit {
+				entries, err := os.ReadDir(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				start = len(entries)
+			}
+			for i := start; i < test.limit-1; i++ {
+				if err := j.root.WriteFile(fmt.Sprintf("%s%d", test.prefix, i), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !j.prepareQueueSync(&request, io.Discard) {
+				t.Fatal("last slot unavailable")
+			}
+			a := assignmentFixture(j.state.Generation)
+			if err := j.accept(connection.JobsResponse{Assignment: &a}); err != nil {
+				t.Fatal(err)
+			}
+			acknowledge(t, j)
+			if j.prepareQueueSync(&request, io.Discard) {
+				t.Fatal("active attempt advertised capacity")
+			}
+			if err := j.emit("failed", "PREPARATION_FAILED", nil); err != nil {
+				t.Fatal(err)
+			}
+			if j.prepareQueueSync(&request, io.Discard) {
+				t.Fatal("pending terminal ACK advertised capacity")
+			}
+			acknowledge(t, j)
+			if j.prepareQueueSync(&request, io.Discard) || !slices.Equal(request.Capabilities, []string{"jobs.queue.history_full.v1"}) {
+				t.Fatalf("expected full history after ACK, got %v", request.Capabilities)
+			}
+			a.AttemptID = a.JobID
+			var full historyFullError
+			if err := j.accept(connection.JobsResponse{Assignment: &a}); !errors.As(err, &full) {
+				t.Fatal("accept did not independently enforce the history bound")
+			}
+		})
+	}
+}
+
+func TestQueueHistoryReadFailure(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	var log strings.Builder
+	request := connection.JobsRequest{}
+	if j.prepareQueueSync(&request, &log) || log.Len() != 0 {
+		t.Fatal("denied policy probed history")
+	}
+	request.ExecuteAllowed = true
+	if j.prepareQueueSync(&request, &log) || len(request.Capabilities) != 0 || log.String() != "Worker history unavailable, queue intake paused\n" {
+		t.Fatal("history read failure must suppress intake and log only a safe diagnostic")
 	}
 }

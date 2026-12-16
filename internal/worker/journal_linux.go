@@ -159,13 +159,24 @@ func (j *journal) write(name string, value any) error {
 func (j *journal) save() error  { return j.write("state.json", j.state) }
 func (j *journal) Close() error { return errors.Join(j.lock.Close(), j.root.Close()) }
 
+const (
+	historyLimit      = 1024
+	journalEntryLimit = 1028
+)
+
+type historyFullError struct{}
+
+func (historyFullError) Error() string {
+	return "worker history limit reached; generation retirement required"
+}
+
 func (j *journal) checkHistoryBound() error {
 	directory, err := j.root.Open(".")
 	if err != nil {
 		return err
 	}
 	defer directory.Close()
-	entries, err := directory.ReadDir(1028)
+	entries, err := directory.ReadDir(journalEntryLimit)
 	if err != nil && err != io.EOF {
 		return err
 	}
@@ -175,8 +186,8 @@ func (j *journal) checkHistoryBound() error {
 			count++
 		}
 	}
-	if len(entries) >= 1028 || count >= 1024 {
-		return fmt.Errorf("worker history limit reached; generation retirement required")
+	if len(entries) >= journalEntryLimit || count >= historyLimit {
+		return historyFullError{}
 	}
 	return nil
 }
