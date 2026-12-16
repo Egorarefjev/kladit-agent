@@ -114,6 +114,7 @@ func Run(ctx context.Context, options Options) error {
 	notifiedDenied, sentAllowed, failed := false, false, false
 	backendIdle := false
 	telemetryEnabled := false
+	capacityRequested := false
 	drainWarning := false
 	for {
 		if ctx.Err() != nil {
@@ -171,10 +172,12 @@ func Run(ctx context.Context, options Options) error {
 			if !j.draining() {
 				request.Capabilities = append(request.Capabilities, connection.ResultReadCapability,
 					connection.ResultStreamCapability, connection.TelemetryCapability,
-					connection.AMDExecutionCapability, connection.QueueCapability)
+					connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability)
 				if policyErr == nil && p.AllowIntelSharedGPU {
 					request.Capabilities = append(request.Capabilities, connection.IntelExecutionCapability)
 				}
+			} else {
+				capacityRequested = false
 			}
 			queueSlot := j.prepareQueueSync(&request, log)
 			if r != nil && !r.Acked {
@@ -183,6 +186,7 @@ func Run(ctx context.Context, options Options) error {
 			}
 			sentAllowed = request.ExecuteAllowed
 			localPolicy := p
+			capacityWanted := capacityRequested
 			var telemetryRecord *record
 			if telemetryEnabled && r != nil && r.Runtime != nil && r.Acked && r.Report.Event.State == "running" {
 				copy := *r
@@ -200,6 +204,9 @@ func Run(ctx context.Context, options Options) error {
 					request.PreflightOK = preflight(ctx, localPolicy, options.StatePath, options.DockerSocket) == nil
 					if queueSlot && request.PreflightOK {
 						request.Capabilities = append(request.Capabilities, connection.QueueIdleCapability)
+					}
+					if capacityWanted && queueSlot && request.PreflightOK {
+						attachCapacity(&request, localPolicy)
 					}
 					if telemetryRecord != nil {
 						request.Telemetry = collectJobTelemetry(ctx, docker, options, telemetryRecord)
@@ -276,6 +283,7 @@ func Run(ctx context.Context, options Options) error {
 			notifiedDenied = !sentAllowed
 			nextSync = time.Now().Add(5 * time.Second)
 			if result.err != nil {
+				capacityRequested = false
 				var delivery *connection.JobsError
 				if !errors.As(result.err, &delivery) || delivery.Permanent() {
 					fatal = result.err
@@ -293,6 +301,7 @@ func Run(ctx context.Context, options Options) error {
 				continue
 			}
 			telemetryEnabled = result.response.TelemetryEnabled
+			capacityRequested = result.response.CapacityRequested
 			if failed {
 				fmt.Fprintln(log, "Worker sync recovered")
 				failed = false

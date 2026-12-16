@@ -157,6 +157,21 @@ a limit leaves reports, ACKs, log delivery and result reads available under thei
 usual permissions. Preserve the journal and reconcile the generation with the
 operator before retirement. Deleting history can defeat replay protection.
 
+## Pool capacity
+
+`jobs.capacity.v1` is advertised in normal mode. The backend may answer a clean idle
+sync with `capacity_requested: true`; the worker then attaches the optional capacity
+block to the next suitable idle sync: current policy allows execution, the general
+preflight passed and the Current journal is empty. Values come from the request-time
+policy snapshot and the host: CPU is the policy quota bounded by the available
+processors, memory the policy limit bounded by RAM actually available past the local
+free-memory threshold, timeout the policy maximum. GPUs stay empty until GPU capacity
+probing lands. Unreliable data or no room inside the 16 KiB request bound skips the
+whole block. The flag is decided per response, never persisted and resets on delivery
+errors and drain. Building the block runs inside the bounded sync task and never
+delays ACKs, cancellations or local stops. The block carries no policy details, paths
+or input identifiers.
+
 ## Cancellation and runtime timeout
 
 One supervisor loop owns the journal. A single bounded HTTP sync runs separately;

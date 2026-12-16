@@ -118,6 +118,26 @@ the same request. Check the current sync for both `jobs.queue.v1` and
 `jobs.queue.idle.v1` before assigning queued work. The response and assignment
 formats are unchanged.
 
+## Worker pool capacity
+
+An updated agent advertises `jobs.capacity.v1` in normal, non-draining mode. A backend
+understanding the field may answer a clean idle sync of such an agent with
+`capacity_requested: true`: pool mode enabled, worker ordinarily ready, no assignment
+delivered and a live pool entry waiting for this target. A missing field means false;
+an older backend ignores the capability string and never requests the block.
+
+After such a response the agent may attach the optional `capacity` object to the next
+suitable idle sync — current policy, successful preflight and an empty Current journal:
+`arch` (`amd64`/`arm64`), `cpu_millis` the minimum of the policy quota and the available
+processors, `memory_bytes` the minimum of the policy limit and RAM actually available
+past the local threshold check, `timeout_seconds` the maximum allowed by policy and
+Jobs, and `gpus`, always `[]` at this step. Values are safe integers; unreliable data
+skips the whole block and an oversized request drops it instead of exceeding the
+unchanged 16 KiB limit. The request is valid only for the next suitable sync, is never
+stored on disk and resets on delivery errors and drain. The block is never sent to an
+API that did not request it: older APIs reject unknown fields with a permanent 400.
+GPU selection is not part of this step.
+
 ## AMD and attempt telemetry extension
 
 AMD snapshots retain the existing GPU shape and use `AMD-<16 lowercase hex>`
