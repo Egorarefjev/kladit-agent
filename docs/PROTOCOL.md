@@ -118,6 +118,55 @@ the same request. Check the current sync for both `jobs.queue.v1` and
 `jobs.queue.idle.v1` before assigning queued work. The response and assignment
 formats are unchanged.
 
+## Worker pool capacity
+
+An updated agent advertises `jobs.capacity.v1` in normal, non-draining mode. A backend
+understanding the field may answer a clean idle sync of such an agent with
+`capacity_requested: true`: pool mode enabled, worker ordinarily ready, no assignment
+delivered and a live pool entry waiting for this target. A missing field means false;
+an older backend ignores the capability string and never requests the block.
+
+After such a response the agent may attach the optional `capacity` object to the next
+suitable idle sync — current policy, successful preflight and an empty Current journal:
+`arch` (`amd64`/`arm64`), `cpu_millis` the minimum of the policy quota and the available
+processors, `memory_bytes` the minimum of the policy limit and RAM actually available
+past the local threshold check, `timeout_seconds` the maximum allowed by policy and
+Jobs, and `gpus`: at most 16 `{uuid, vendor, free_vram_bytes}` entries taken only from
+the local worker allowlist. Values are safe integers; unreliable CPU/RAM data skips the
+whole block and an oversized request drops it instead of exceeding the unchanged 16 KiB
+limit. The request is valid only for the next suitable sync, is never stored on disk and
+resets on delivery errors and drain. The block is never sent to an API that did not
+request it: older APIs reject unknown fields with a permanent 400.
+
+`gpus` reports NVIDIA (`GPU-…`, vendor `nvidia`), AMD (`AMD-…`, vendor `amd`) and
+Intel (`INTEL-PCI-…`, vendor `intel`) cards. An NVIDIA/AMD card is included only when
+it passes the same checks the runner applies before create and start: allowlist
+membership, an unambiguous hardware identity (duplicated or missing identities are
+skipped), resolved device availability, display-disabled and non-partitioned state,
+zero utilization, used memory at or below the local idle threshold and no compute
+processes (NVIDIA compute apps; AMD additionally through AMD-SMI with the supported
+ROCm library version). `free_vram_bytes` is the card's currently free VRAM, total minus
+used, as a nonnegative safe integer; unknown memory never becomes a permissive zero.
+Intel cards require the explicit local `allow_intel_shared_gpu` opt-in — the same gate
+as `jobs.gpu.intel.shared.v1` — and pass the runner's Intel resolution: a unique PCI
+identity, disabled display connectors and verified DRM and character-device mappings.
+Their `free_vram_bytes` is always `null`: shared devices expose no trustworthy
+dedicated VRAM measurement, null never becomes a measured zero, is never read as
+available bytes and never promises exclusivity; the `min_vram_bytes: 0` profile and
+the per-job Intel preflight still gate execution.
+GPU probes share a 10-second budget in the sync task. NVIDIA queries are batched.
+AMD checks the library version once and verifies processes per card. A failed
+per-card check excludes that card. A failed shared query excludes the affected
+vendor. Before sending, the worker rechecks local execution permission and the
+resource policy. If either changed, it withholds capacity and idle readiness for
+this sync. The block carries no
+policy details, paths, secret names, input IDs or utility text.
+
+The block is advisory: the agent repeats the full per-job GPU preflight before create
+and again before start, so a stale snapshot cannot bypass local checks. Fixtures cover
+the parsing and selection logic; no NVIDIA/AMD/Intel hardware verification is part of
+this step.
+
 ## AMD and attempt telemetry extension
 
 AMD snapshots retain the existing GPU shape and use `AMD-<16 lowercase hex>`

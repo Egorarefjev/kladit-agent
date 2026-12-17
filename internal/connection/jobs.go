@@ -45,8 +45,29 @@ const (
 	QueueHistoryFullCapability = "jobs.queue.history_full.v1"
 )
 
+// CapacityCapability opts an idle worker into the optional pool capacity block.
+const CapacityCapability = "jobs.capacity.v1"
+
+// JobCapacity is the optional pool capacity block of one clean idle sync. The API
+// never stores or echoes it and it grants nothing by itself.
+type JobCapacity struct {
+	Arch           string           `json:"arch"`
+	CPUMillis      uint64           `json:"cpu_millis"`
+	MemoryBytes    uint64           `json:"memory_bytes"`
+	TimeoutSeconds uint64           `json:"timeout_seconds"`
+	GPUs           []JobCapacityGPU `json:"gpus"`
+}
+
+// JobCapacityGPU is one eligible card; free VRAM is null for Intel shared devices.
+type JobCapacityGPU struct {
+	UUID          string  `json:"uuid"`
+	Vendor        string  `json:"vendor"`
+	FreeVRAMBytes *uint64 `json:"free_vram_bytes"`
+}
+
 // JobsRequest is independent from the metrics POST and its 204 response.
 type JobsRequest struct {
+	Capacity         *JobCapacity  `json:"capacity,omitempty"`
 	Telemetry        *JobTelemetry `json:"telemetry,omitempty"`
 	Version          int           `json:"version"`
 	WorkerGeneration string        `json:"worker_generation"`
@@ -82,13 +103,14 @@ type JobACK struct {
 
 // JobsResponse contains at most one assignment, on the same backend origin.
 type JobsResponse struct {
-	TelemetryEnabled bool                `json:"telemetry_enabled,omitempty"`
-	ReadRequests     []ResultReadRequest `json:"read_requests,omitempty"`
-	Version          int                 `json:"version"`
-	WorkerGeneration string              `json:"worker_generation"`
-	Enabled          bool                `json:"enabled"`
-	ACK              *JobACK             `json:"ack"`
-	Assignment       *JobAssignment      `json:"assignment"`
+	TelemetryEnabled  bool                `json:"telemetry_enabled,omitempty"`
+	CapacityRequested bool                `json:"capacity_requested,omitempty"`
+	ReadRequests      []ResultReadRequest `json:"read_requests,omitempty"`
+	Version           int                 `json:"version"`
+	WorkerGeneration  string              `json:"worker_generation"`
+	Enabled           bool                `json:"enabled"`
+	ACK               *JobACK             `json:"ack"`
+	Assignment        *JobAssignment      `json:"assignment"`
 }
 
 // JobsError contains only a status, never a URL, response body or secret.

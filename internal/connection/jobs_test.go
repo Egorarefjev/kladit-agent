@@ -1,10 +1,12 @@
 package connection
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,6 +75,44 @@ func TestJobsResponsesAreBoundedAndDoNotReflectSecrets(t *testing.T) {
 				t.Fatal("wrong retry classification")
 			}
 		})
+	}
+}
+
+func TestJobsCapacityBlockAndRequestFlag(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var sent JobsRequest
+		if json.Unmarshal(data, &sent) != nil {
+			t.Error("invalid sync")
+			return
+		}
+		if sent.Capacity == nil {
+			if bytes.Contains(data, []byte(`"capacity"`)) {
+				t.Error("empty capacity field sent")
+			}
+			fmt.Fprintf(w, `{"version":1,"worker_generation":%q}`, workerGeneration)
+			return
+		}
+		if sent.Capacity.Arch != "amd64" || sent.Capacity.CPUMillis != 4000 || sent.Capacity.MemoryBytes != 12884901888 || sent.Capacity.TimeoutSeconds != 7200 || sent.Capacity.GPUs == nil || len(sent.Capacity.GPUs) != 0 {
+			t.Error("unexpected capacity block")
+		}
+		fmt.Fprintf(w, `{"version":1,"worker_generation":%q,"capacity_requested":true}`, workerGeneration)
+	}))
+	defer server.Close()
+	c := trustedClient(t, server)
+	request := JobsRequest{Version: 1, WorkerGeneration: workerGeneration, AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", CapacityCapability}}
+	response, err := c.SyncJobs(context.Background(), request)
+	if err != nil || response.CapacityRequested {
+		t.Fatal("response without the field invented a capacity request", err)
+	}
+	request.Capacity = &JobCapacity{Arch: "amd64", CPUMillis: 4000, MemoryBytes: 12884901888, TimeoutSeconds: 7200, GPUs: []JobCapacityGPU{}}
+	response, err = c.SyncJobs(context.Background(), request)
+	if err != nil || !response.CapacityRequested {
+		t.Fatal("capacity request was not acknowledged", err)
 	}
 }
 
