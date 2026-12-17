@@ -202,11 +202,15 @@ func Run(ctx context.Context, options Options) error {
 				// Probe in the sync task: a stalled Docker daemon must not block local stop/timeout observations.
 				if request.ExecuteAllowed {
 					request.PreflightOK = preflight(ctx, localPolicy, options.StatePath, options.DockerSocket) == nil
+					var capacity *connection.JobCapacity
+					if capacityWanted && queueSlot && request.PreflightOK {
+						capacity, request.PreflightOK = probeCapacity(ctx, localPolicy, options.PolicyPath)
+					}
 					if queueSlot && request.PreflightOK {
 						request.Capabilities = append(request.Capabilities, connection.QueueIdleCapability)
-					}
-					if capacityWanted && queueSlot && request.PreflightOK {
-						attachCapacity(ctx, &request, localPolicy)
+						if capacity != nil {
+							attachCapacityBlock(&request, capacity)
+						}
 					}
 					if telemetryRecord != nil {
 						request.Telemetry = collectJobTelemetry(ctx, docker, options, telemetryRecord)

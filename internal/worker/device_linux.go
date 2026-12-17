@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Egorarefjev/kladit-agent/internal/drm"
+	"github.com/Egorarefjev/kladit-agent/internal/sysfs"
 )
 
 // Persist the host device identity, not merely its reusable /dev name.
@@ -31,4 +33,14 @@ func statDeviceNode(path string) (deviceNode, error) {
 
 func validRenderNode(path string, node deviceNode) bool {
 	return filepath.Dir(path) == "/dev/dri" && node.Inode != 0 && drm.MatchesRenderDevice(filepath.Base(path), node.Rdev)
+}
+
+// Check each connector even when its enabled attribute is missing.
+func displaysDisabled(root, card string, entries []os.DirEntry) bool {
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), card+"-") && sysfs.ReadAttribute(filepath.Join(root, e.Name(), "enabled")) != "disabled" {
+			return false
+		}
+	}
+	return true
 }

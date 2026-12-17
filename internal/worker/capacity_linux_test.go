@@ -81,7 +81,13 @@ func TestBuildCapacityUsesPolicyAndHostBounds(t *testing.T) {
 func TestAttachCapacityRespectsRequestBound(t *testing.T) {
 	p := capacityPolicy(500, 4096, 100)
 	request := connection.JobsRequest{Version: 1, WorkerGeneration: "12345678-1234-4234-8234-123456789abc", AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", connection.QueueCapability, connection.QueueIdleCapability, connection.CapacityCapability}, ExecuteAllowed: true, PreflightOK: true}
-	attachCapacity(context.Background(), &request, p)
+	profile := filepath.Join(privateDir(t), "policy.json")
+	writeCapacityPolicy(t, profile, p)
+	block, ok := probeCapacity(context.Background(), p, profile)
+	if !ok {
+		t.Fatal("unchanged policy rejected")
+	}
+	attachCapacityBlock(&request, block)
 	if request.Capacity == nil {
 		t.Fatal("capacity not attached to a fitting request")
 	}
@@ -90,9 +96,18 @@ func TestAttachCapacityRespectsRequestBound(t *testing.T) {
 	}
 	oversized := request
 	oversized.Report = &connection.JobReport{AttemptID: "12345678-1234-4234-8234-123456789abc", SpecHash: strings.Repeat("a", 64), AssignmentToken: strings.Repeat("b", 43), Event: connection.JobEvent{Seq: 1, State: "preparing", Reason: strings.Repeat("x", 17000)}}
-	attachCapacity(context.Background(), &oversized, p)
+	attachCapacityBlock(&oversized, block)
 	if oversized.Capacity != nil {
 		t.Fatal("capacity sent beyond the 16 KiB bound")
+	}
+}
+
+func TestCapacityRejectsPolicyChangeDuringProbe(t *testing.T) {
+	p := capacityPolicy(500, 4096, 100)
+	profile := filepath.Join(privateDir(t), "policy.json")
+	writeCapacityPolicy(t, profile, capacityPolicy(250, 4096, 100))
+	if block, ok := probeCapacity(context.Background(), p, profile); ok || block != nil {
+		t.Fatal("stale policy still advertised capacity or readiness")
 	}
 }
 
@@ -131,28 +146,7 @@ func TestSupervisorCapacityFollowsRequestAndPolicy(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(connection.JobsResponse{Version: 1, WorkerGeneration: request.WorkerGeneration, CapacityRequested: n <= 2})
 	}))
-	defer server.Close()
-	config, token := connectionFixture(t, root, server)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	runDone := make(chan error, 1)
-	go func() {
-		runDone <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token})
-	}()
-	select {
-	case <-done:
-	case <-time.After(40 * time.Second):
-		t.Fatal("capacity lifecycle syncs timed out")
-	}
-	cancel()
-	select {
-	case err := <-runDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("supervisor did not stop")
-	}
+	runCapacitySupervisor(t, root, profile, socket, server, done)
 }
 
 func TestSupervisorCapacityResetsAfterDeliveryError(t *testing.T) {
@@ -186,28 +180,7 @@ func TestSupervisorCapacityResetsAfterDeliveryError(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(connection.JobsResponse{Version: 1, WorkerGeneration: request.WorkerGeneration, CapacityRequested: n == 1})
 	}))
-	defer server.Close()
-	config, token := connectionFixture(t, root, server)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	runDone := make(chan error, 1)
-	go func() {
-		runDone <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token})
-	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("capacity reset syncs timed out")
-	}
-	cancel()
-	select {
-	case err := <-runDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("supervisor did not stop")
-	}
+	runCapacitySupervisor(t, root, profile, socket, server, done)
 }
 
 func TestSupervisorCapacityWaitsForIdleWorker(t *testing.T) {
@@ -259,6 +232,11 @@ func TestSupervisorCapacityWaitsForIdleWorker(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(response)
 	}))
+	runCapacitySupervisor(t, root, profile, socket, server, done)
+}
+
+func runCapacitySupervisor(t *testing.T, root, profile, socket string, server *httptest.Server, done <-chan struct{}) {
+	t.Helper()
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -269,8 +247,8 @@ func TestSupervisorCapacityWaitsForIdleWorker(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("idle capacity syncs timed out")
+	case <-time.After(40 * time.Second):
+		t.Fatal("capacity lifecycle syncs timed out")
 	}
 	cancel()
 	select {
@@ -318,7 +296,9 @@ esac
 		"GPU-display, 4096, 8, 0, Enabled, Disabled, Default",
 		"GPU-mig, 4096, 8, 0, Disabled, Enabled, Default",
 		"GPU-unknown-memory, N/A, 8, 0, Disabled, Disabled, Default",
-		"GPU-duplicate, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-valid-duplicate, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-valid-duplicate, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-duplicate, N/A, 8, 0, Disabled, Disabled, Default",
 		"GPU-duplicate, 4096, 8, 0, Disabled, Disabled, Default",
 		"GPU-compute-busy, 4096, 8, 0, Disabled, Disabled, Default",
 		"GPU-not-allowlisted, 4096, 8, 0, Disabled, Disabled, Default",
@@ -326,7 +306,7 @@ esac
 	t.Setenv("GPU_PROCESSES", "GPU-compute-busy, 123\nGPU-not-allowlisted, 456")
 	p := capacityPolicy(500, 4096, 100)
 	p.GPUIdleMemoryBytes = 16 << 20
-	p.GPUs = []string{idle, "GPU-busy-util", "GPU-busy-memory", "GPU-display", "GPU-mig", "GPU-unknown-memory", "GPU-duplicate", "GPU-compute-busy", "GPU-missing", intelID, "not-a-gpu"}
+	p.GPUs = []string{idle, "GPU-busy-util", "GPU-busy-memory", "GPU-display", "GPU-mig", "GPU-unknown-memory", "GPU-duplicate", "GPU-valid-duplicate", "GPU-compute-busy", "GPU-missing", intelID, "not-a-gpu"}
 	gpus := capacityGPUs(context.Background(), p, privateDir(t), privateDir(t), statDeviceNode)
 	if len(gpus) != 1 {
 		t.Fatalf("unexpected NVIDIA capacity: %+v", gpus)
@@ -339,7 +319,7 @@ esac
 
 // amdCardFixture builds one fake amdgpu sysfs card: root/<card>/device links to
 // a physical directory carrying the BDF name, identity and requested attributes.
-func amdCardFixture(t *testing.T, root, card, bdf, uniqueID string, attrs map[string]string) {
+func amdCardFixture(t *testing.T, root, card, bdf string, attrs map[string]string) {
 	t.Helper()
 	physical := filepath.Join(root, "pci", bdf)
 	if err := os.MkdirAll(filepath.Join(physical, "drm", "renderD128"), 0700); err != nil {
@@ -368,7 +348,7 @@ func amdCardFixture(t *testing.T, root, card, bdf, uniqueID string, attrs map[st
 func TestCapacityGPUsAMDFixtures(t *testing.T) {
 	writeFakeTool(t, "amd-smi", `#!/bin/sh
 case "$1" in
- version) printf '%s\n' "$AMD_VERSION" ;;
+ version) printf '[{"amdsmi_library_version":"%s"}]\n' "$AMD_VERSION" ;;
  list) case "$3" in
   0000:03:00.0) printf '%s\n' '[{"gpu":0,"bdf":"0000:03:00.0","partition_id":0}]' ;;
   0000:06:00.0) printf '%s\n' '[{"gpu":1,"bdf":"0000:06:00.0","partition_id":0}]' ;;
@@ -391,20 +371,20 @@ esac
 		"mem_info_vram_total": "8589934592",
 		"mem_info_vram_used":  "8388608",
 	}
-	amdCardFixture(t, root, "card3", "0000:03:00.0", "0000000000000001", idleAttrs)
+	amdCardFixture(t, root, "card3", "0000:03:00.0", idleAttrs)
 	busyMemory := map[string]string{"unique_id": "0000000000000002", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "1073741824"}
-	amdCardFixture(t, root, "card4", "0000:04:00.0", "0000000000000002", busyMemory)
+	amdCardFixture(t, root, "card4", "0000:04:00.0", busyMemory)
 	busyUtil := map[string]string{"unique_id": "0000000000000003", "vendor": "0x1002", "gpu_busy_percent": "50", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
-	amdCardFixture(t, root, "card5", "0000:05:00.0", "0000000000000003", busyUtil)
+	amdCardFixture(t, root, "card5", "0000:05:00.0", busyUtil)
 	processBusy := map[string]string{"unique_id": "0000000000000004", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
-	amdCardFixture(t, root, "card6", "0000:06:00.0", "0000000000000004", processBusy)
+	amdCardFixture(t, root, "card6", "0000:06:00.0", processBusy)
 	duplicate := map[string]string{"unique_id": "0000000000000005", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
-	amdCardFixture(t, root, "card7", "0000:07:00.0", "0000000000000005", duplicate)
-	amdCardFixture(t, root, "card8", "0000:08:00.0", "0000000000000005", duplicate)
+	amdCardFixture(t, root, "card7", "0000:07:00.0", duplicate)
+	amdCardFixture(t, root, "card8", "0000:08:00.0", duplicate)
 	noSensor := map[string]string{"unique_id": "0000000000000006", "vendor": "0x1002", "gpu_busy_percent": "N/A", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
-	amdCardFixture(t, root, "card9", "0000:09:00.0", "0000000000000006", noSensor)
+	amdCardFixture(t, root, "card9", "0000:09:00.0", noSensor)
 	displayAttrs := map[string]string{"unique_id": "0000000000000008", "vendor": "0x1002", "gpu_busy_percent": "0", "mem_info_vram_total": "8589934592", "mem_info_vram_used": "8388608"}
-	amdCardFixture(t, root, "card10", "0000:0a:00.0", "0000000000000008", displayAttrs)
+	amdCardFixture(t, root, "card10", "0000:0a:00.0", displayAttrs)
 	if err := os.MkdirAll(filepath.Join(root, "card10-DP-1"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +488,7 @@ func TestCapacityGPUsIntelSharedFixture(t *testing.T) {
 	})
 	p := capacityPolicy(500, 4096, 100)
 	p.AllowIntelSharedGPU = true
-	p.GPUs = []string{intelID, "INTEL-PCI-0000-0a-00-0-56a2-8086-1020-08", "INTEL-PCI-0000-07-00-0-56a3-8086-1020-08", "INTEL-PCI-0000-0d-00-0-56a5-8086-1020-08", "not-a-gpu"}
+	p.GPUs = []string{intelID, "INTEL-PCI-0000-06-00-0-56a1-8086-1020-08", "INTEL-PCI-0000-0a-00-0-56a2-8086-1020-08", "INTEL-PCI-0000-07-00-0-56a3-8086-1020-08", "INTEL-PCI-0000-0d-00-0-56a5-8086-1020-08", "not-a-gpu"}
 	gpus := capacityGPUs(context.Background(), p, root, chars, stat)
 	if len(gpus) != 1 || gpus[0].UUID != intelID || gpus[0].Vendor != "intel" || gpus[0].FreeVRAMBytes != nil {
 		t.Fatalf("unexpected Intel capacity: %+v", gpus)
@@ -534,6 +514,12 @@ func TestCapacityGPUsIntelRequiresSharedOptIn(t *testing.T) {
 	p.AllowIntelSharedGPU = true
 	if gpus := capacityGPUs(context.Background(), p, root, filepath.Join(root, "char"), stat); len(gpus) != 1 || gpus[0].FreeVRAMBytes != nil {
 		t.Fatalf("explicit opt-in lost the shared card: %+v", gpus)
+	}
+	if err := os.Mkdir(filepath.Join(root, "card5-DP-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if gpus := capacityGPUs(context.Background(), p, root, filepath.Join(root, "char"), stat); len(gpus) != 0 {
+		t.Fatal("Intel card advertised with unknown display state")
 	}
 }
 

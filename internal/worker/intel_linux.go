@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/Egorarefjev/kladit-agent/internal/connection"
 	"github.com/Egorarefjev/kladit-agent/internal/inteldrm"
 	"github.com/Egorarefjev/kladit-agent/internal/policy"
-	"github.com/Egorarefjev/kladit-agent/internal/sysfs"
 )
 
 type intelBinding struct {
@@ -38,31 +37,30 @@ func resolveIntelAt(ctx context.Context, id, root, charRoot, devRoot string, sta
 		if d.ID == "" || d.ID != id {
 			continue
 		}
-		// No display sharing is enabled implicitly, even with Intel shared mode.
-		entries, err := filepath.Glob(filepath.Join(root, d.Card+"-*", "enabled"))
-		if err != nil {
-			return intelBinding{}, unknown
-		}
-		for _, path := range entries {
-			if sysfs.ReadAttribute(path) != "disabled" {
-				return intelBinding{}, unknown
-			}
-		}
-		path, err := d.RenderPath(root, charRoot, devRoot)
-		if err != nil {
-			return intelBinding{}, unknown
-		}
-		node, err := statNode(path)
-		if err != nil || ctx.Err() != nil {
-			return intelBinding{}, unknown
-		}
-		a := intelBinding{ID: id, Driver: d.Driver, RenderNode: path, Render: node}
-		if !a.valid() {
-			return intelBinding{}, unknown
-		}
-		return a, nil
+		return bindIntel(ctx, d, root, charRoot, devRoot, statNode)
 	}
 	return intelBinding{}, unknown
+}
+
+func bindIntel(ctx context.Context, d inteldrm.Device, root, charRoot, devRoot string, statNode func(string) (deviceNode, error)) (intelBinding, error) {
+	unknown := fmt.Errorf("GPU_STATE_UNKNOWN")
+	entries, err := os.ReadDir(root)
+	if err != nil || !displaysDisabled(root, d.Card, entries) {
+		return intelBinding{}, unknown
+	}
+	path, err := d.RenderPath(root, charRoot, devRoot)
+	if err != nil {
+		return intelBinding{}, unknown
+	}
+	node, err := statNode(path)
+	if err != nil || ctx.Err() != nil {
+		return intelBinding{}, unknown
+	}
+	a := intelBinding{ID: d.ID, Driver: d.Driver, RenderNode: path, Render: node}
+	if !a.valid() {
+		return intelBinding{}, unknown
+	}
+	return a, nil
 }
 
 func (a intelBinding) current(ctx context.Context) bool {
@@ -144,15 +142,18 @@ func intelCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmR
 	if !p.AllowIntelSharedGPU || len(ids) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	gpus := []connection.JobCapacityGPU{}
-	for _, id := range ids {
+	var gpus []connection.JobCapacityGPU
+	for _, d := range inteldrm.Discover(ctx, drmRoot) {
 		if ctx.Err() != nil {
 			break
 		}
-		if _, err := resolveIntelAt(ctx, id, drmRoot, charRoot, "/dev/dri", statNode); err != nil {
+		if !slices.Contains(ids, d.ID) {
 			continue
 		}
-		gpus = append(gpus, connection.JobCapacityGPU{UUID: id, Vendor: "intel", FreeVRAMBytes: nil})
+		if _, err := bindIntel(ctx, d, drmRoot, charRoot, "/dev/dri", statNode); err != nil {
+			continue
+		}
+		gpus = append(gpus, connection.JobCapacityGPU{UUID: d.ID, Vendor: "intel", FreeVRAMBytes: nil})
 	}
 	return gpus
 }

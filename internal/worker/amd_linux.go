@@ -89,10 +89,8 @@ func resolveAMDAt(uuid, root string, statNode func(string) (deviceNode, error)) 
 			}
 		}
 		// A display-enabled card is not a dedicated compute resource.
-		for _, c := range entries {
-			if strings.HasPrefix(c.Name(), e.Name()+"-") && sysfs.ReadAttribute(filepath.Join(root, c.Name(), "enabled")) != "disabled" {
-				return amdBinding{}, unknown
-			}
+		if !displaysDisabled(root, e.Name(), entries) {
+			return amdBinding{}, unknown
 		}
 	}
 	if !found {
@@ -243,63 +241,56 @@ func amdCardProcesses(ctx context.Context, bdf string) error {
 	return amdProcessState(processes, *devices[0].GPU)
 }
 
-// amdCapacityCards probes allowlisted AMD cards through one batched sysfs
-// metrics pass, the shared ROCm version gate and the runner's per-card
-// device/process verification. A failing card is skipped alone; an unsupported
-// ROCm library, a lost deadline or corrupt output distrusts every AMD card.
+func amdFreeVRAM(g metrics.GPU, idleLimit uint64) (uint64, error) {
+	if g.UtilizationPercent == nil || g.VRAMTotalBytes == nil || g.VRAMUsedBytes == nil || *g.VRAMUsedBytes > *g.VRAMTotalBytes {
+		return 0, fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	if *g.UtilizationPercent != 0 || *g.VRAMUsedBytes > idleLimit {
+		return 0, fmt.Errorf("GPU_BUSY")
+	}
+	return *g.VRAMTotalBytes - *g.VRAMUsedBytes, nil
+}
+
+// Check the ROCm version once, only if a candidate passes local checks.
 func amdCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmRoot string, statNode func(string) (deviceNode, error)) []connection.JobCapacityGPU {
 	if len(ids) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	allowed := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		allowed[id] = true
-	}
-	// The metrics reader blanks duplicate hardware identities, so they never
-	// match a card here.
-	readings := map[string]metrics.GPU{}
+	readings := make(map[string]metrics.GPU)
 	for _, g := range metrics.AMDGPUs(ctx, drmRoot) {
-		if g.UUID != "" && allowed[g.UUID] {
+		if g.UUID != "" {
 			readings[g.UUID] = g
 		}
 	}
-	type candidate struct {
-		id   string
-		bdf  string
-		free uint64
-	}
-	var candidates []candidate
+	var gpus []connection.JobCapacityGPU
+	versionChecked := false
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			break
 		}
-		g, ok := readings[id]
-		if !ok || g.UtilizationPercent == nil || *g.UtilizationPercent != 0 || g.VRAMTotalBytes == nil || g.VRAMUsedBytes == nil || *g.VRAMUsedBytes > p.GPUIdleMemoryBytes {
+		free, err := amdFreeVRAM(readings[id], p.GPUIdleMemoryBytes)
+		if err != nil {
 			continue
 		}
 		a, err := resolveAMDAt(id, drmRoot, statNode)
 		if err != nil {
 			continue
 		}
-		candidates = append(candidates, candidate{id: id, bdf: a.BDF, free: *g.VRAMTotalBytes - *g.VRAMUsedBytes})
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	version, err := amdQuery(ctx, "version")
-	if err != nil || !supportedAMDVersion(version) {
-		return nil
-	}
-	gpus := []connection.JobCapacityGPU{}
-	for _, c := range candidates {
-		if ctx.Err() != nil || len(gpus) >= maxCapacityGPUs {
-			break
+		if !versionChecked {
+			version, err := amdQuery(ctx, "version")
+			if err != nil || !supportedAMDVersion(version) {
+				return nil
+			}
+			versionChecked = true
 		}
-		if err := amdCardProcesses(ctx, c.bdf); err != nil {
+		if amdCardProcesses(ctx, a.BDF) != nil {
 			continue
 		}
-		free := c.free
-		gpus = append(gpus, connection.JobCapacityGPU{UUID: c.id, Vendor: "amd", FreeVRAMBytes: &free})
+		current, err := resolveAMDAt(id, drmRoot, statNode)
+		if err != nil || current != a || ctx.Err() != nil {
+			continue
+		}
+		gpus = append(gpus, connection.JobCapacityGPU{UUID: id, Vendor: "amd", FreeVRAMBytes: &free})
 	}
 	return gpus
 }
@@ -316,10 +307,11 @@ func amdPreflight(ctx context.Context, s jobSpec, p policy.Worker) error {
 			continue
 		}
 		found = true
-		if g.UtilizationPercent == nil || g.VRAMTotalBytes == nil || g.VRAMUsedBytes == nil {
-			return unknown
+		free, err := amdFreeVRAM(g, p.GPUIdleMemoryBytes)
+		if err != nil {
+			return err
 		}
-		if *g.UtilizationPercent != 0 || *g.VRAMUsedBytes > p.GPUIdleMemoryBytes || *g.VRAMTotalBytes-*g.VRAMUsedBytes < *s.MinVRAMBytes {
+		if free < *s.MinVRAMBytes {
 			return fmt.Errorf("GPU_BUSY")
 		}
 	}

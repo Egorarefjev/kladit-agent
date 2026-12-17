@@ -154,10 +154,12 @@ Their `free_vram_bytes` is always `null`: shared devices expose no trustworthy
 dedicated VRAM measurement, null never becomes a measured zero, is never read as
 available bytes and never promises exclusivity; the `min_vram_bytes: 0` profile and
 the per-job Intel preflight still gate execution.
-Collection runs inside the sync task under one shared deadline with batched vendor
-queries; a card that fails, is busy or is not verified before the deadline is skipped
-alone while CPU and the remaining reliable cards stay. Structurally corrupt utility
-output distrusts every card of that vendor instead of guessing. The block carries no
+GPU probes share a 10-second budget in the sync task. NVIDIA queries are batched.
+AMD checks the library version once and verifies processes per card. A failed
+per-card check excludes that card. A failed shared query excludes the affected
+vendor. Before sending, the worker rechecks local execution permission and the
+resource policy. If either changed, it withholds capacity and idle readiness for
+this sync. The block carries no
 policy details, paths, secret names, input IDs or utility text.
 
 The block is advisory: the agent repeats the full per-job GPU preflight before create

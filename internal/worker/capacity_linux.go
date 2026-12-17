@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,14 +79,18 @@ func capacityGPUs(ctx context.Context, p policy.Worker, drmRoot, charRoot string
 	return gpus
 }
 
-// attachCapacity adds the block only when the complete request still fits the
-// unchanged 16 KiB sync bound.
-func attachCapacity(ctx context.Context, request *connection.JobsRequest, p policy.Worker) {
+// GPU probes can take seconds. Never send a snapshot after the operator
+// revoked execution, removed a card or tightened the resource limits.
+func probeCapacity(ctx context.Context, p policy.Worker, policyPath string) (*connection.JobCapacity, bool) {
 	block := buildCapacity(ctx, p)
-	if block == nil {
-		return
+	current, err := policy.LoadWorker(policyPath)
+	if err != nil || !current.ExecuteAllowed() || current.Limits != p.Limits ||
+		current.MinFreeMemoryBytes != p.MinFreeMemoryBytes || current.MinFreeDiskBytes != p.MinFreeDiskBytes ||
+		current.GPUIdleMemoryBytes != p.GPUIdleMemoryBytes || current.AllowIntelSharedGPU != p.AllowIntelSharedGPU ||
+		!slices.Equal(current.GPUs, p.GPUs) {
+		return nil, false
 	}
-	attachCapacityBlock(request, block)
+	return block, true
 }
 
 // attachCapacityBlock drops the whole block instead of truncating a full list
