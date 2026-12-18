@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,6 +17,9 @@ import (
 
 var errImageProfile = errors.New("IMAGE_PROFILE_UNSUPPORTED")
 var errImageUnavailable = errors.New("IMAGE_UNAVAILABLE")
+
+const pullLineLimit = 64 << 10
+const pullTotalLimit = 16 << 20
 
 type dockerClient struct{ http *http.Client }
 type dockerError struct{ status int }
@@ -56,6 +60,55 @@ func (d *dockerClient) request(ctx context.Context, method, path string, body an
 		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 	}
 	if result != nil && json.Unmarshal(data, result) != nil {
+		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
+	}
+	return nil
+}
+
+type pullCounter struct {
+	reader io.Reader
+	n      int64
+}
+
+func (c *pullCounter) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func (d *dockerClient) pull(ctx context.Context, digest string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?fromImage="+url.QueryEscape(digest), nil)
+	if err != nil {
+		return fmt.Errorf("DOCKER_REQUEST_INVALID")
+	}
+	resp, err := d.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("DOCKER_UNAVAILABLE")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &dockerError{status: resp.StatusCode}
+	}
+	var counter pullCounter
+	scanner := bufio.NewScanner(io.LimitReader(&counter, pullTotalLimit+1))
+	scanner.Buffer(make([]byte, 0, pullLineLimit), pullLineLimit)
+	lines := 0
+	for scanner.Scan() {
+		lines++
+		var message struct {
+			Error       string `json:"error"`
+			ErrorDetail struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &message) != nil {
+			return fmt.Errorf("DOCKER_RESPONSE_INVALID")
+		}
+		if message.Error != "" || message.ErrorDetail.Message != "" {
+			return errImageUnavailable
+		}
+	}
+	if scanner.Err() != nil || lines == 0 || counter.n > pullTotalLimit {
 		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 	}
 	return nil
@@ -106,7 +159,7 @@ func (d *dockerClient) image(ctx context.Context, digest string) (imageInfo, err
 	err := d.request(ctx, http.MethodGet, path, nil, &info)
 	if rejected, ok := err.(*dockerError); ok && rejected.status == 404 {
 		// A pull can be repeated before start intent; no host shell/registry credentials.
-		err = d.request(ctx, http.MethodPost, "/images/create?fromImage="+url.QueryEscape(digest), nil, nil)
+		err = d.pull(ctx, digest)
 		if err == nil {
 			err = d.request(ctx, http.MethodGet, path, nil, &info)
 		}

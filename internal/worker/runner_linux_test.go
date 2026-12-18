@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -74,12 +75,19 @@ type fakeEngine struct {
 	signals         chan string
 	infoStarted     chan struct{}
 	infoRelease     chan struct{}
+	pullStarted     chan struct{}
 	mu              sync.Mutex
 	container       *containerInfo
 	creates, starts int
+	pulls           int
 	terms, kills    int
 	fault           string
 	config          containerConfig
+	imageMissing    bool
+	pullOK          bool
+	pullBody        []byte
+	pullBlock       bool
+	arch            string
 }
 
 func containerFixture(config containerConfig) *containerInfo {
@@ -124,11 +132,14 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 		case r.Method == "GET" && r.URL.Path == "/info":
 			json.NewEncoder(w).Encode(engineInfo())
 		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/images/"):
-			if f.fault == "missing-image" {
+			if f.imageMissing {
 				w.WriteHeader(404)
 				return
 			}
 			image := imageInfo{ID: "sha256:" + strings.Repeat("a", 64), OS: "linux", Architecture: runtime.GOARCH}
+			if f.arch != "" {
+				image.Architecture = f.arch
+			}
 			if f.fault == "image-profile" {
 				image.Config.Volumes = map[string]json.RawMessage{"/unexpected": json.RawMessage(`{}`)}
 			}
@@ -139,8 +150,28 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 				return
 			}
 			json.NewEncoder(w).Encode(f.container)
-		case r.Method == "POST" && r.URL.Path == "/images/create" && f.fault == "missing-image":
-			w.WriteHeader(404)
+		case r.Method == "POST" && r.URL.Path == "/images/create":
+			f.pulls++
+			if f.pullBlock {
+				if f.pullStarted != nil {
+					select {
+					case f.pullStarted <- struct{}{}:
+					default:
+					}
+				}
+				w.WriteHeader(200)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			if f.fault == "missing-image" {
+				w.WriteHeader(404)
+				return
+			}
+			if f.pullOK {
+				f.imageMissing = false
+			}
+			w.Write(f.pullBody)
 		case r.Method == "POST" && r.URL.Path == "/containers/create":
 			f.creates++
 			if f.container != nil {
@@ -209,6 +240,7 @@ func TestRunnerCreateStartFaultsAndRestart(t *testing.T) {
 			options.DockerSocket = socket
 			f.mu.Lock()
 			f.fault = fault
+			f.imageMissing = fault == "missing-image"
 			if fault == "before-start" || fault == "missing-after-intent" || fault == "foreign-container" {
 				r := j.state.Current
 				r.Runtime.ImageID = "sha256:" + strings.Repeat("a", 64)
@@ -264,11 +296,11 @@ func TestRunnerCreateStartFaultsAndRestart(t *testing.T) {
 				f.mu.Unlock()
 				return
 			}
-			creates, starts := f.creates, f.starts
+			creates, starts, pulls := f.creates, f.starts, f.pulls
 			h := f.config.HostConfig
 			f.mu.Unlock()
-			if creates != 1 || starts != 1 || j.state.Current.Report.Event.State != "running" {
-				t.Fatalf("duplicate/lost start: creates=%d starts=%d state=%s", creates, starts, j.state.Current.Report.Event.State)
+			if creates != 1 || starts != 1 || pulls != 0 || j.state.Current.Report.Event.State != "running" {
+				t.Fatalf("duplicate/lost start or unnecessary pull: creates=%d starts=%d pulls=%d state=%s", creates, starts, pulls, j.state.Current.Report.Event.State)
 			}
 			if h.RestartPolicy.Name != "no" || h.AutoRemove || h.Privileged || !h.ReadonlyRootfs || h.MemorySwap != h.Memory || h.PidsLimit != 128 || h.CPUQuota != 10000 || h.NetworkMode != "none" || len(h.CapDrop) != 1 || h.CapDrop[0] != "ALL" || len(h.Mounts) != 1 || h.Mounts[0].Target != "/output" {
 				t.Fatal("unsafe container profile")
@@ -295,6 +327,114 @@ func TestRunnerCreateStartFaultsAndRestart(t *testing.T) {
 				t.Fatal("exited container restarted or reported success before results")
 			}
 		})
+	}
+}
+
+func TestRunnerPullStream(t *testing.T) {
+	bigLine := []byte(`{"status":"` + strings.Repeat("x", 20*1024) + `","id":"` + strings.Repeat("a", 64) + `"}` + "\n")
+	stream := bytes.Repeat(bigLine, 60)
+	stream = stream[:len(stream)-1]
+	longLine := []byte(`{"status":"` + strings.Repeat("x", pullLineLimit-11) + `"}` + "\n")
+	totalLine := []byte(`{"status":"` + strings.Repeat("y", 40*1024) + `"}` + "\n")
+	overTotal := bytes.Repeat(totalLine, pullTotalLimit/len(totalLine)+2)
+	for _, test := range []struct {
+		name        string
+		setup       func(f *fakeEngine)
+		wantState   string
+		wantReason  string
+		wantCreates int
+		wantPulls   int
+	}{
+		{"stream", func(f *fakeEngine) {
+			f.imageMissing, f.pullOK, f.pullBody = true, true, stream
+		}, "running", "", 1, 1},
+		{"error-200", func(f *fakeEngine) {
+			f.imageMissing = true
+			f.pullBody = []byte(`{"error":"boom","errorDetail":{"message":"PULL-SECRET-MARKER"}}` + "\n")
+		}, "failed", "IMAGE_UNAVAILABLE", 0, 1},
+		{"line-limit", func(f *fakeEngine) {
+			f.imageMissing = true
+			f.pullBody = longLine
+		}, "preparing", "", 0, 4},
+		{"total-limit", func(f *fakeEngine) {
+			f.imageMissing = true
+			f.pullBody = overTotal
+		}, "preparing", "", 0, 4},
+		{"empty", func(f *fakeEngine) {
+			f.imageMissing = true
+		}, "preparing", "", 0, 4},
+		{"wrong-arch", func(f *fakeEngine) {
+			f.imageMissing, f.pullOK, f.pullBody, f.arch = true, true, stream, "s390x"
+		}, "failed", "IMAGE_PROFILE_UNSUPPORTED", 0, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, socket, f := fakeRunnerDocker(t)
+			j, options, a := runnerFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+			options.DockerSocket = socket
+			f.mu.Lock()
+			test.setup(f)
+			f.mu.Unlock()
+			for i := 0; i < 4; i++ {
+				if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+					t.Fatal(err)
+				}
+				if err := j.Close(); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				j, err = openJournal(options.StatePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer j.Close()
+			f.mu.Lock()
+			creates, pulls := f.creates, f.pulls
+			f.mu.Unlock()
+			event := j.state.Current.Report.Event
+			if event.State != test.wantState || event.Reason != test.wantReason || creates != test.wantCreates || pulls != test.wantPulls {
+				t.Fatalf("state=%s reason=%s creates=%d pulls=%d", event.State, event.Reason, creates, pulls)
+			}
+			if test.name == "error-200" && (strings.Contains(event.Reason, "PULL-SECRET-MARKER") || strings.Contains(event.Reason, "boom")) {
+				t.Fatal("pull error text leaked into the report")
+			}
+		})
+	}
+}
+
+func TestRunnerPullCancel(t *testing.T) {
+	d, socket, f := fakeRunnerDocker(t)
+	j, options, a := runnerFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	options.DockerSocket = socket
+	f.mu.Lock()
+	f.imageMissing = true
+	f.pullBlock = true
+	f.pullStarted = make(chan struct{}, 1)
+	f.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- j.tick(ctx, d, options, &a, true) }()
+	select {
+	case <-f.pullStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("pull did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("tick ignored cancellation")
+	}
+	f.mu.Lock()
+	creates, pulls := f.creates, f.pulls
+	f.mu.Unlock()
+	if j.state.Current.Report.Event.State != "preparing" || creates != 0 || pulls != 1 {
+		t.Fatalf("cancelled pull continued: state=%s creates=%d pulls=%d", j.state.Current.Report.Event.State, creates, pulls)
 	}
 }
 

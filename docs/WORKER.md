@@ -100,7 +100,10 @@ NVIDIA visibility/capabilities and CUDA visibility; DeviceRequests selects the U
 Name `kladit-<attempt UUID>` and labels bind job, attempt, spec hash and generation.
 Pull/inspect image before create, pin the resolved image ID, and verify container ID,
 image, labels and the effective container resource/security profile before adopting
-an existing container. No automatic container removal.
+an existing container. The pull progress stream is parsed line by line with 64 KiB per
+line and 16 MiB total; an explicit image denial inside HTTP 200 fails the attempt as
+IMAGE_UNAVAILABLE, while an empty, broken or oversized stream retries transiently.
+Pull text never enters reports or logs. No automatic container removal.
 Create can be retried only through deterministic-name lookup, not a blind new container.
 
 Fixed profile: restart=no, no auto-remove/privileged/host PID/IPC/network or ports,
