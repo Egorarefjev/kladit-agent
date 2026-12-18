@@ -82,7 +82,8 @@ func (j *journal) emit(state, reason string, c *containerInfo) error {
 
 // tick reconciles local evidence first. An unacknowledged report is replayed exactly.
 // start_intent is a one-way barrier: neither created nor absent containers cross it twice.
-func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool) error {
+// A nil pulls coordinator disables background image pulls; a cache miss then stays preparing.
+func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool, pulls *imagePulls) error {
 	r := j.state.Current
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
@@ -218,10 +219,18 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		return j.emit("failed", err.Error(), nil)
 	}
 	if missing {
-		image, err := d.image(ctx, spec.Image)
+		image, err := d.imageInspect(ctx, spec.Image)
 		if err != nil {
 			if errors.Is(err, errImageProfile) || errors.Is(err, errImageUnavailable) {
 				return j.emit("failed", err.Error(), nil)
+			}
+			if pulls != nil && errors.Is(err, errImageMissing) {
+				key := pullKey{attemptID: r.Assignment.AttemptID, generation: r.Assignment.WorkerGeneration, digest: spec.Image}
+				if pulls.failFor(key) {
+					return j.emit("failed", errImageUnavailable.Error(), nil)
+				}
+				// A pull can be repeated before start intent; no host shell/registry credentials.
+				pulls.requestPull(key, control.PrepareDeadlineAt)
 			}
 			return nil
 		}

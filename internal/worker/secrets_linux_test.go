@@ -182,7 +182,7 @@ func TestSecretRevocationStopsWithoutReportACK(t *testing.T) {
 	assignSecretRefs(t, j, &a, "api-key")
 	p, _ := allowSecret(t, options)
 	for i := 0; i < 2; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -195,7 +195,7 @@ func TestSecretRevocationStopsWithoutReportACK(t *testing.T) {
 	if err := os.WriteFile(options.PolicyPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.tick(context.Background(), d, options, nil, false); err != nil {
+	if err := j.tick(context.Background(), d, options, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if j.state.Current.Runtime.StopReason != "EXECUTION_DISABLED" || j.state.Current.Report != pending {

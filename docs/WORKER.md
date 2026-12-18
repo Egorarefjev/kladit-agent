@@ -98,12 +98,18 @@ NVIDIA visibility/capabilities and CUDA visibility; DeviceRequests selects the U
 ## Container profile and state
 
 Name `kladit-<attempt UUID>` and labels bind job, attempt, spec hash and generation.
-Pull/inspect image before create, pin the resolved image ID, and verify container ID,
+Inspect the image cache before create, pin the resolved image ID, and verify container ID,
 image, labels and the effective container resource/security profile before adopting
-an existing container. The pull progress stream is parsed line by line with 64 KiB per
-line and 16 MiB total; an explicit image denial inside HTTP 200 fails the attempt as
-IMAGE_UNAVAILABLE, while an empty, broken or oversized stream retries transiently.
-Pull text never enters reports or logs. No automatic container removal.
+an existing container. A cache miss starts one background pull per attempt, generation
+and digest, owned by the supervisor loop on a separate client bounded by min(5 minutes,
+the remaining prepare deadline); ticks, sync and stop observation never block on it. The
+pull progress stream is parsed line by line with 64 KiB per line and 16 MiB total; an
+explicit image denial inside HTTP 200 fails the attempt as IMAGE_UNAVAILABLE, while an
+empty, broken, oversized or transient stream retries at most twice, after 2s and 8s,
+within preparation and then fails as IMAGE_UNAVAILABLE. Pull text never enters reports
+or logs. Revocation, cancel, an assignment change, shutdown or the prepare deadline
+cancels the pull and discards its stale result; after a restart inspect precedes any
+new pull. No automatic container removal.
 Create can be retried only through deterministic-name lookup, not a blind new container.
 
 Fixed profile: restart=no, no auto-remove/privileged/host PID/IPC/network or ports,

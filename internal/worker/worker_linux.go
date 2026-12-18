@@ -20,6 +20,155 @@ type syncResult struct {
 	err      error
 }
 
+const pullBudget = 5 * time.Minute
+
+var pullRetryDelays = []time.Duration{2 * time.Second, 8 * time.Second}
+
+type pullKey struct {
+	attemptID  string
+	generation string
+	digest     string
+}
+
+type pullRequest struct {
+	key      pullKey
+	deadline time.Time
+}
+
+type pullOutcome struct {
+	key pullKey
+	err error
+}
+
+// imagePulls coordinates one background pull per attempt/generation/digest so a long pull
+// never truncates a tick. The supervisor loop owns every field; the pull goroutine only
+// receives copies and a buffered outcome channel, never the journal or a start permit.
+type imagePulls struct {
+	request     pullRequest
+	hasRequest  bool
+	active      bool
+	activeKey   pullKey
+	cancelPull  context.CancelFunc
+	done        chan pullOutcome
+	failedKey   pullKey
+	hasFailed   bool
+	retryDelays []time.Duration
+}
+
+func pullLimit(now time.Time, deadline time.Time) time.Duration {
+	if remaining := deadline.Sub(now); remaining < pullBudget {
+		return remaining
+	}
+	return pullBudget
+}
+
+func pullQualifies(r *record, key pullKey, allowed bool, now time.Time) bool {
+	return r != nil && r.Runtime != nil && !terminalState(r.Report.Event.State) &&
+		r.Runtime.Phase == "preparing" && r.Runtime.DesiredStop == "" && r.Runtime.StopReason == "" &&
+		allowed && now.Before(r.Assignment.PrepareDeadlineAt) &&
+		r.Assignment.AttemptID == key.attemptID && r.Assignment.WorkerGeneration == key.generation
+}
+
+func (p *imagePulls) stop() {
+	if p.cancelPull != nil {
+		p.cancelPull()
+		p.cancelPull = nil
+	}
+	p.active = false
+	p.done = nil
+}
+
+func (p *imagePulls) requestPull(key pullKey, deadline time.Time) {
+	p.request = pullRequest{key: key, deadline: deadline}
+	p.hasRequest = true
+}
+
+func (p *imagePulls) failFor(key pullKey) bool {
+	if !p.hasFailed || p.failedKey != key {
+		return false
+	}
+	p.hasFailed = false
+	return true
+}
+
+// recheck cancels an in-flight pull once its assignment no longer qualifies: revocation,
+// cancel, task change, shutdown or a passed prepare deadline. It never touches the journal.
+func (p *imagePulls) recheck(r *record, allowed bool, now time.Time) {
+	if p.active && !pullQualifies(r, p.activeKey, allowed, now) {
+		p.stop()
+	}
+}
+
+// settle consumes one pull result. A stale or disqualified result is discarded; a failure
+// only arms the next tick to report IMAGE_UNAVAILABLE, never a reflected pull stream.
+func (p *imagePulls) settle(outcome pullOutcome, r *record, allowed bool, now time.Time) {
+	p.stop()
+	if outcome.err != nil && pullQualifies(r, outcome.key, allowed, now) {
+		p.failedKey = outcome.key
+		p.hasFailed = true
+	}
+}
+
+func (p *imagePulls) launch(ctx context.Context, d *dockerClient, calls *sync.WaitGroup, now time.Time) {
+	if !p.hasRequest {
+		return
+	}
+	request := p.request
+	p.hasRequest = false
+	if p.active {
+		if p.activeKey == request.key {
+			return
+		}
+		p.stop()
+	}
+	limit := pullLimit(now, request.deadline)
+	if limit <= 0 {
+		return
+	}
+	pullCtx, cancel := context.WithTimeout(ctx, limit)
+	key := request.key
+	delays := p.retryDelays
+	client := d.pullClient(limit)
+	out := make(chan pullOutcome, 1)
+	p.active = true
+	p.activeKey = key
+	p.cancelPull = cancel
+	p.done = out
+	calls.Add(1)
+	go func() {
+		defer calls.Done()
+		runImagePull(pullCtx, client, key, delays, out)
+	}()
+}
+
+// runImagePull attempts the pull, retrying transient failures at most len(delays) times
+// within the preparation window, then reporting IMAGE_UNAVAILABLE. It always sends exactly
+// one buffered outcome and never blocks the caller.
+func runImagePull(ctx context.Context, d *dockerClient, key pullKey, delays []time.Duration, out chan pullOutcome) {
+	err := errImageUnavailable
+	for attempt := 0; attempt <= len(delays); attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
+		pullErr := d.pull(ctx, key.digest)
+		if pullErr == nil {
+			err = nil
+			break
+		}
+		if errors.Is(pullErr, errImageUnavailable) || permanentImageError(pullErr) {
+			break
+		}
+		if attempt == len(delays) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delays[attempt]):
+		}
+	}
+	out <- pullOutcome{key: key, err: err}
+}
+
 // Only the supervisor reads the journal. A free slot still requires a successful
 // runtime preflight in the outgoing sync task before advertising idle.
 func (j *journal) prepareQueueSync(request *connection.JobsRequest, log io.Writer) bool {
@@ -101,6 +250,7 @@ func Run(ctx context.Context, options Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var calls sync.WaitGroup
 	defer func() { cancel(); calls.Wait() }()
+	pulls := imagePulls{retryDelays: pullRetryDelays}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var pending <-chan syncResult
@@ -128,7 +278,7 @@ func Run(ctx context.Context, options Options) error {
 			return err
 		}
 		observeCtx, done := context.WithTimeout(ctx, 2*time.Second)
-		err = j.tick(observeCtx, docker, options, nil, false)
+		err = j.tick(observeCtx, docker, options, nil, false, &pulls)
 		done()
 		if err != nil {
 			return err
@@ -157,6 +307,7 @@ func Run(ctx context.Context, options Options) error {
 		p, policyErr = policy.LoadWorker(options.PolicyPath)
 		allowed := policyErr == nil && p.ExecuteAllowed()
 		r := j.state.Current
+		pulls.recheck(r, allowed, time.Now())
 		settled := r == nil || (r.Runtime != nil && j.stopped() && r.Runtime.StopReason == "" && r.Acked && r.Report.Event.State == "finalizing")
 		if !allowed && notifiedDenied && settled {
 			if policyErr != nil {
@@ -252,6 +403,8 @@ func Run(ctx context.Context, options Options) error {
 		case <-ctx.Done():
 			return j.stopResult()
 		case <-ticker.C:
+		case outcome := <-pulls.done:
+			pulls.settle(outcome, j.state.Current, allowed, time.Now())
 		case read := <-readPending:
 			delete(readActive, read.id)
 			if read.consumed {
@@ -328,6 +481,8 @@ func Run(ctx context.Context, options Options) error {
 				}
 				continue
 			}
+			// A control cancel/disable/stop must drop an in-flight pull without waiting on its channel.
+			pulls.recheck(j.state.Current, allowed, time.Now())
 			backendIdle = j.draining() && !sentAllowed && j.state.Current == nil && result.response.Assignment == nil
 			for id, expires := range readConsumed {
 				if !time.Now().Before(expires) {
@@ -347,17 +502,18 @@ func Run(ctx context.Context, options Options) error {
 					readPending <- resultReadDone{item.request.RequestID, item.request.ExpiresAt, consumed, err}
 				}(item)
 			}
-			// Preparation may pull an image; an active execution only gets a bounded observation.
+			// Preparation gets a bounded observation; the image pull itself runs in the background.
 			budget := 2 * time.Second
 			if r := j.state.Current; r != nil && r.Runtime != nil && r.Runtime.Phase == "preparing" {
 				budget = 30 * time.Second
 			}
 			observeCtx, done := context.WithTimeout(ctx, budget)
-			err = j.tick(observeCtx, docker, options, result.response.Assignment, result.response.Enabled)
+			err = j.tick(observeCtx, docker, options, result.response.Assignment, result.response.Enabled, &pulls)
 			done()
 			if err != nil {
 				return err
 			}
+			pulls.launch(ctx, docker, &calls, time.Now())
 		}
 	}
 }

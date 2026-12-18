@@ -246,7 +246,7 @@ func TestDrainStopsRunningAndNeverStartsPreparing(t *testing.T) {
 	if err := j2.setDrainMode(Options{Drain: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j2.tick(context.Background(), d2, opts, &a, true); err != nil {
+	if err := j2.tick(context.Background(), d2, opts, &a, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
