@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -175,6 +176,9 @@ func Run(ctx context.Context, options Options) error {
 					connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability)
 				if policyErr == nil && p.AllowIntelSharedGPU {
 					request.Capabilities = append(request.Capabilities, connection.IntelExecutionCapability)
+				}
+				if arch := connection.ArchCapability(runtime.GOARCH); arch != "" {
+					request.Capabilities = append(request.Capabilities, arch)
 				}
 			} else {
 				capacityRequested = false

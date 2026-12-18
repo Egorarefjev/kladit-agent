@@ -152,6 +152,10 @@ The worker keeps no local waiting queue.
   `.done-` entries or the journal directory reaches 1028 entries in total.
   A directory read error suppresses both signals and produces a local diagnostic.
 
+A normal, non-draining sync additionally advertises exactly one
+`jobs.arch.amd64.v1` or `jobs.arch.arm64.v1` capability matching the build
+architecture; unsupported architectures advertise none.
+
 The worker checks the same bounds again when accepting a new assignment. Reaching
 a limit leaves reports, ACKs, log delivery and result reads available under their
 usual permissions. Preserve the journal and reconcile the generation with the
