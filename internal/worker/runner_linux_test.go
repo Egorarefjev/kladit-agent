@@ -582,6 +582,18 @@ func TestRunnerPullLateOutcomeDiscardedAfterAssignmentChange(t *testing.T) {
 	if err := j.tick(ctx, d, options, &control, true, &pulls); err != nil {
 		t.Fatal(err)
 	}
+	if pulls.request != nil {
+		t.Fatal("pull requested before the backend acknowledged preparation")
+	}
+	if err := j.accept(connection.JobsResponse{
+		ACK:        &connection.JobACK{AttemptID: next.AttemptID, Seq: control.AcknowledgedSeq},
+		Assignment: &control,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.tick(ctx, d, options, &control, true, &pulls); err != nil {
+		t.Fatal(err)
+	}
 	f.mu.Lock()
 	creates, starts := f.creates, f.starts
 	f.mu.Unlock()
