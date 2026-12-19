@@ -116,6 +116,22 @@ func TestJobsCapacityBlockAndRequestFlag(t *testing.T) {
 	}
 }
 
+func TestArchCapability(t *testing.T) {
+	for _, test := range []struct {
+		arch string
+		want string
+	}{
+		{"amd64", "jobs.arch.amd64.v1"},
+		{"arm64", "jobs.arch.arm64.v1"},
+		{"386", ""},
+		{"", ""},
+	} {
+		if got := ArchCapability(test.arch); got != test.want {
+			t.Errorf("ArchCapability(%q) = %q, want %q", test.arch, got, test.want)
+		}
+	}
+}
+
 // A connection lost after response headers is still a transient outage, not revocation.
 func TestJobsInterruptedResponseRemainsRetryable(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

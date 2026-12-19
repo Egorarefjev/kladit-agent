@@ -115,8 +115,10 @@ results/maintenance contracts: [WORKER.md](WORKER.md).
 
 [Queue readiness](WORKER.md#queue-readiness) uses optional capability strings in
 the same request. Check the current sync for both `jobs.queue.v1` and
-`jobs.queue.idle.v1` before assigning queued work. The response and assignment
-formats are unchanged.
+`jobs.queue.idle.v1` before assigning queued work. A normal, non-draining sync
+also advertises exactly one `jobs.arch.amd64.v1` or `jobs.arch.arm64.v1`
+capability for the worker build architecture; older backends ignore the string.
+The response and assignment formats are unchanged.
 
 ## Worker pool capacity
 

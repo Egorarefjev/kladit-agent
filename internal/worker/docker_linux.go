@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,6 +18,18 @@ import (
 var errImageProfile = errors.New("IMAGE_PROFILE_UNSUPPORTED")
 var errImageUnavailable = errors.New("IMAGE_UNAVAILABLE")
 
+// errImageMissing is internal control flow only; its text must never reach a report or log.
+var errImageMissing = errors.New("image not cached")
+
+const pullLineLimit = 64 << 10
+const pullTotalLimit = 16 << 20
+
+// permanentImageError classifies a non-retryable Docker rejection. 408/429 and 5xx stay transient.
+func permanentImageError(err error) bool {
+	var rejected *dockerError
+	return errors.As(err, &rejected) && rejected.status >= 400 && rejected.status < 500 && rejected.status != 408 && rejected.status != 429
+}
+
 type dockerClient struct{ http *http.Client }
 type dockerError struct{ status int }
 
@@ -29,6 +42,12 @@ func newDocker(socket string) *dockerClient {
 	return &dockerClient{http: &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func (d *dockerClient) close() { d.http.CloseIdleConnections() }
+
+// pullClient returns a client for one background pull over the same daemon transport,
+// bounded by the pull budget while every other operation keeps the default timeout.
+func (d *dockerClient) pullClient(timeout time.Duration) *dockerClient {
+	return &dockerClient{http: &http.Client{Transport: d.http.Transport, Timeout: timeout, CheckRedirect: d.http.CheckRedirect}}
+}
 func (d *dockerClient) request(ctx context.Context, method, path string, body any, result any) error {
 	var payload []byte
 	var err error
@@ -56,6 +75,48 @@ func (d *dockerClient) request(ctx context.Context, method, path string, body an
 		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 	}
 	if result != nil && json.Unmarshal(data, result) != nil {
+		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
+	}
+	return nil
+}
+
+func (d *dockerClient) pull(ctx context.Context, digest string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?fromImage="+url.QueryEscape(digest), nil)
+	if err != nil {
+		return fmt.Errorf("DOCKER_REQUEST_INVALID")
+	}
+	resp, err := d.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("DOCKER_UNAVAILABLE")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &dockerError{status: resp.StatusCode}
+	}
+	stream := &io.LimitedReader{R: resp.Body, N: pullTotalLimit + 1}
+	scanner := bufio.NewScanner(stream)
+	scanner.Buffer(nil, pullLineLimit+2)
+	lines := 0
+	for scanner.Scan() {
+		lines++
+		var message struct {
+			Status      string `json:"status"`
+			Error       string `json:"error"`
+			ErrorDetail struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if len(scanner.Bytes()) > pullLineLimit || json.Unmarshal(scanner.Bytes(), &message) != nil {
+			return fmt.Errorf("DOCKER_RESPONSE_INVALID")
+		}
+		if message.Error != "" || message.ErrorDetail.Message != "" {
+			return errImageUnavailable
+		}
+		if message.Status == "" {
+			return fmt.Errorf("DOCKER_RESPONSE_INVALID")
+		}
+	}
+	if scanner.Err() != nil || lines == 0 || stream.N == 0 {
 		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 	}
 	return nil
@@ -100,20 +161,18 @@ func (d *dockerClient) inspect(ctx context.Context, name string) (*containerInfo
 	}
 	return &info, nil
 }
-func (d *dockerClient) image(ctx context.Context, digest string) (imageInfo, error) {
+
+// imageInspect only reads the local cache. A miss is reported as errImageMissing so the
+// supervisor can pull in the background; a pull can be repeated before start intent and
+// needs no host shell or registry credentials.
+func (d *dockerClient) imageInspect(ctx context.Context, digest string) (imageInfo, error) {
 	var info imageInfo
-	path := "/images/" + url.PathEscape(digest) + "/json"
-	err := d.request(ctx, http.MethodGet, path, nil, &info)
+	err := d.request(ctx, http.MethodGet, "/images/"+url.PathEscape(digest)+"/json", nil, &info)
 	if rejected, ok := err.(*dockerError); ok && rejected.status == 404 {
-		// A pull can be repeated before start intent; no host shell/registry credentials.
-		err = d.request(ctx, http.MethodPost, "/images/create?fromImage="+url.QueryEscape(digest), nil, nil)
-		if err == nil {
-			err = d.request(ctx, http.MethodGet, path, nil, &info)
-		}
+		return info, errImageMissing
 	}
 	if err != nil {
-		var rejected *dockerError
-		if errors.As(err, &rejected) && rejected.status >= 400 && rejected.status < 500 && rejected.status != 408 && rejected.status != 429 {
+		if permanentImageError(err) {
 			return info, errImageUnavailable
 		}
 		return info, err

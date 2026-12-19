@@ -20,7 +20,7 @@ func activeFixture(t *testing.T) (*journal, Options, connection.JobAssignment, *
 	j, options, a := runnerFixture(t, "registry.example/jobs@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	options.DockerSocket = socket
 	for i := 0; i < 2; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -42,7 +42,7 @@ func poll(t *testing.T, j *journal, d *dockerClient, options Options) {
 	if err := j.completeOutput(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.tick(context.Background(), d, options, nil, false); err != nil {
+	if err := j.tick(context.Background(), d, options, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -307,7 +307,7 @@ func TestDockerNativeStop(t *testing.T) {
 		}
 	})
 	for i := 0; i < 30; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 		if j.state.Current.Report.Event.State == "running" {

@@ -141,7 +141,7 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 	assignInput(t, j, &a, "dataset")
 	allowInput(t, options, datasetFixture(t))
 	engine.fault = "create-response"
-	if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+	if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	j.Close()
@@ -152,7 +152,7 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 	}
 	// One tick starts the adopted created container; the next inspects its start.
 	for i := 0; i < 2; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true); err != nil {
+		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,7 +166,7 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 		t.Fatal("compute repeated")
 	}
 	allowInput(t, options, datasetFixture(t))
-	if err := j.tick(context.Background(), d, options, nil, false); err != nil {
+	if err := j.tick(context.Background(), d, options, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if j.state.Current.Runtime.StopReason != "EXECUTION_DISABLED" {
