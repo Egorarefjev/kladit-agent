@@ -80,17 +80,6 @@ func (d *dockerClient) request(ctx context.Context, method, path string, body an
 	return nil
 }
 
-type pullCounter struct {
-	reader io.Reader
-	n      int64
-}
-
-func (c *pullCounter) Read(p []byte) (int, error) {
-	n, err := c.reader.Read(p)
-	c.n += int64(n)
-	return n, err
-}
-
 func (d *dockerClient) pull(ctx context.Context, digest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?fromImage="+url.QueryEscape(digest), nil)
 	if err != nil {
@@ -104,26 +93,30 @@ func (d *dockerClient) pull(ctx context.Context, digest string) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &dockerError{status: resp.StatusCode}
 	}
-	var counter pullCounter
-	scanner := bufio.NewScanner(io.LimitReader(&counter, pullTotalLimit+1))
-	scanner.Buffer(make([]byte, 0, pullLineLimit), pullLineLimit)
+	stream := &io.LimitedReader{R: resp.Body, N: pullTotalLimit + 1}
+	scanner := bufio.NewScanner(stream)
+	scanner.Buffer(nil, pullLineLimit+2)
 	lines := 0
 	for scanner.Scan() {
 		lines++
 		var message struct {
+			Status      string `json:"status"`
 			Error       string `json:"error"`
 			ErrorDetail struct {
 				Message string `json:"message"`
 			} `json:"errorDetail"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &message) != nil {
+		if len(scanner.Bytes()) > pullLineLimit || json.Unmarshal(scanner.Bytes(), &message) != nil {
 			return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 		}
 		if message.Error != "" || message.ErrorDetail.Message != "" {
 			return errImageUnavailable
 		}
+		if message.Status == "" {
+			return fmt.Errorf("DOCKER_RESPONSE_INVALID")
+		}
 	}
-	if scanner.Err() != nil || lines == 0 || counter.n > pullTotalLimit {
+	if scanner.Err() != nil || lines == 0 || stream.N == 0 {
 		return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 	}
 	return nil
@@ -168,6 +161,7 @@ func (d *dockerClient) inspect(ctx context.Context, name string) (*containerInfo
 	}
 	return &info, nil
 }
+
 // imageInspect only reads the local cache. A miss is reported as errImageMissing so the
 // supervisor can pull in the background; a pull can be repeated before start intent and
 // needs no host shell or registry credentials.

@@ -138,9 +138,16 @@ func TestSupervisorCapacityFollowsRequestAndPolicy(t *testing.T) {
 			if !slices.Contains(request.Capabilities, connection.QueueIdleCapability) {
 				t.Error("idle worker did not advertise queue idle")
 			}
-			if arch := connection.ArchCapability(runtime.GOARCH); arch != "" {
-				if !slices.Contains(request.Capabilities, arch) {
-					t.Errorf("architecture capability %s not advertised in normal mode", arch)
+			seen := make(map[string]bool)
+			for _, flag := range request.Capabilities {
+				if seen[flag] || len(flag) > 64 {
+					t.Errorf("duplicate or oversized capability %q", flag)
+				}
+				seen[flag] = true
+			}
+			for _, arch := range []string{"amd64", "arm64"} {
+				if seen[connection.ArchCapability(arch)] != (runtime.GOARCH == arch) {
+					t.Errorf("incorrect architecture advertisement for %s: %v", runtime.GOARCH, request.Capabilities)
 				}
 			}
 			if len(request.Capabilities) > 16 {

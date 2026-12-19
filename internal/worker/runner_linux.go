@@ -219,18 +219,11 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		return j.emit("failed", err.Error(), nil)
 	}
 	if missing {
-		image, err := d.imageInspect(ctx, spec.Image)
+		key := pullKey{attemptID: r.Assignment.AttemptID, generation: r.Assignment.WorkerGeneration, digest: spec.Image}
+		image, err := pulls.prepareImage(ctx, d, key, r.Assignment.PrepareDeadlineAt)
 		if err != nil {
 			if errors.Is(err, errImageProfile) || errors.Is(err, errImageUnavailable) {
 				return j.emit("failed", err.Error(), nil)
-			}
-			if pulls != nil && errors.Is(err, errImageMissing) {
-				key := pullKey{attemptID: r.Assignment.AttemptID, generation: r.Assignment.WorkerGeneration, digest: spec.Image}
-				if pulls.failFor(key) {
-					return j.emit("failed", errImageUnavailable.Error(), nil)
-				}
-				// A pull can be repeated before start intent; no host shell/registry credentials.
-				pulls.requestPull(key, control.PrepareDeadlineAt)
 			}
 			return nil
 		}
@@ -245,6 +238,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			return err
 		}
 		config := buildContainer(r, spec, output)
+		if time.Now().After(*control.StartPermitExpiresAt) || time.Now().After(control.PrepareDeadlineAt) {
+			return nil
+		}
 		var created struct {
 			ID string `json:"Id"`
 		}

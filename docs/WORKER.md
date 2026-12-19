@@ -106,8 +106,11 @@ the remaining prepare deadline); ticks, sync and stop observation never block on
 pull progress stream is parsed line by line with 64 KiB per line and 16 MiB total; an
 explicit image denial inside HTTP 200 fails the attempt as IMAGE_UNAVAILABLE, while an
 empty, broken, oversized or transient stream retries at most twice, after 2s and 8s,
-within preparation and then fails as IMAGE_UNAVAILABLE. Pull text never enters reports
-or logs. Revocation, cancel, an assignment change, shutdown or the prepare deadline
+within preparation and then fails as IMAGE_UNAVAILABLE. A visible cache entry cannot
+override an unfinished or failed pull. If the image
+is still missing after a successful pull, the attempt fails without another pull.
+Pull text never enters reports or logs.
+Revocation, cancel, an assignment change, shutdown or the prepare deadline
 cancels the pull and discards its stale result; after a restart inspect precedes any
 new pull. No automatic container removal.
 Create can be retried only through deterministic-name lookup, not a blind new container.

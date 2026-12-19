@@ -161,7 +161,9 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 				}
 				w.WriteHeader(200)
 				w.(http.Flusher).Flush()
+				f.mu.Unlock()
 				<-r.Context().Done()
+				f.mu.Lock()
 				return
 			}
 			if f.fault == "missing-image" {
@@ -244,12 +246,12 @@ func pullDriver(t *testing.T, j *journal, d *dockerClient, options Options, a *c
 	}
 	var calls sync.WaitGroup
 	pulls.launch(ctx, d, &calls, time.Now())
-	if !pulls.active {
+	if pulls.done == nil {
 		return
 	}
-	calls.Wait()
 	select {
 	case outcome := <-pulls.done:
+		calls.Wait()
 		pulls.settle(outcome, j.state.Current, true, time.Now())
 	case <-time.After(15 * time.Second):
 		t.Fatal("image pull did not finish")
@@ -375,6 +377,18 @@ func TestRunnerPullStream(t *testing.T) {
 			f.imageMissing = true
 			f.pullBody = []byte(`{"error":"boom","errorDetail":{"message":"PULL-SECRET-MARKER"}}` + "\n")
 		}, "failed", "IMAGE_UNAVAILABLE", 0, 1},
+		{"detail-only", func(f *fakeEngine) {
+			f.imageMissing, f.pullOK = true, true
+			f.pullBody = []byte(`{"errorDetail":{"message":"denied"}}`)
+		}, "failed", "IMAGE_UNAVAILABLE", 0, 1},
+		{"invalid-progress", func(f *fakeEngine) {
+			f.imageMissing = true
+			f.pullBody = []byte("null")
+		}, "failed", "IMAGE_UNAVAILABLE", 0, 3},
+		{"missing-after-success", func(f *fakeEngine) {
+			f.imageMissing = true
+			f.pullBody = []byte(`{"status":"downloaded"}`)
+		}, "failed", "IMAGE_UNAVAILABLE", 0, 1},
 		{"line-limit", func(f *fakeEngine) {
 			f.imageMissing = true
 			f.pullBody = longLine
@@ -447,6 +461,10 @@ func TestRunnerPullCancel(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("pull did not start")
 	}
+	// Docker may expose the image before the final stream message.
+	f.mu.Lock()
+	f.imageMissing = false
+	f.mu.Unlock()
 	// Many ticks while the pull is blocked must not block and must not start a second POST.
 	for i := 0; i < 3; i++ {
 		if err := j.tick(ctx, d, options, &a, true, &pulls); err != nil {
@@ -552,7 +570,7 @@ func TestRunnerPullLateOutcomeDiscardedAfterAssignmentChange(t *testing.T) {
 	pulls.recheck(j.state.Current, true, time.Now())
 	calls.Wait()
 	pulls.settle(<-done, j.state.Current, true, time.Now())
-	if pulls.hasFailed {
+	if pulls.completed != nil {
 		t.Fatal("a stale pull result armed a failure")
 	}
 	// The replacement attempt is intact and can request its own pull.
@@ -571,7 +589,7 @@ func TestRunnerPullLateOutcomeDiscardedAfterAssignmentChange(t *testing.T) {
 	if creates != 0 || starts != 0 || r == nil || r.Assignment.AttemptID != next.AttemptID || r.Report.Event.State != "preparing" {
 		t.Fatal("a stale pull result corrupted the replacement attempt")
 	}
-	if !pulls.hasRequest || pulls.request.key.attemptID != next.AttemptID {
+	if pulls.request == nil || pulls.request.key.attemptID != next.AttemptID {
 		t.Fatal("the replacement attempt did not request its own pull")
 	}
 }
