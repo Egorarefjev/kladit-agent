@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,22 @@ const pullTotalLimit = 16 << 20
 func permanentImageError(err error) bool {
 	var rejected *dockerError
 	return errors.As(err, &rejected) && rejected.status >= 400 && rejected.status < 500 && rejected.status != 408 && rejected.status != 429
+}
+
+// Docker can report registry failures in a successful HTTP response. Retry
+// unknown messages within the pull budget, without returning registry text.
+func pullRejected(message string) bool {
+	message = strings.ToLower(message)
+	for _, reason := range []string{
+		"denied", "unauthorized", "forbidden", "authentication required",
+		"manifest unknown", "manifest_unknown", "name unknown", "name_unknown",
+		"no matching manifest", "repository does not exist", "404 not found",
+	} {
+		if strings.Contains(message, reason) {
+			return true
+		}
+	}
+	return false
 }
 
 type dockerClient struct{ http *http.Client }
@@ -110,7 +127,10 @@ func (d *dockerClient) pull(ctx context.Context, digest string) error {
 			return fmt.Errorf("DOCKER_RESPONSE_INVALID")
 		}
 		if message.Error != "" || message.ErrorDetail.Message != "" {
-			return errImageUnavailable
+			if pullRejected(message.Error) || pullRejected(message.ErrorDetail.Message) {
+				return errImageUnavailable
+			}
+			return errors.New("DOCKER_PULL_FAILED")
 		}
 		if message.Status == "" {
 			return fmt.Errorf("DOCKER_RESPONSE_INVALID")

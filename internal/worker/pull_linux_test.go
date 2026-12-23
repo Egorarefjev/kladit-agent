@@ -39,3 +39,25 @@ func TestPullRetryBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestPullStreamRetry(t *testing.T) {
+	for _, first := range []string{
+		`{"error":"registry: i/o timeout"}`,
+		`{"errorDetail":{"message":"context deadline exceeded"}}`,
+	} {
+		t.Run(first, func(t *testing.T) {
+			calls := 0
+			d := dockerClient{http: &http.Client{Transport: telemetryTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				body := first
+				if calls == 2 {
+					body = `{"status":"downloaded"}`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}}
+			if err := runImagePull(t.Context(), &d, "image", []time.Duration{0}); err != nil || calls != 2 {
+				t.Fatalf("expected success on second pull, got %d calls, err %v", calls, err)
+			}
+		})
+	}
+}

@@ -376,6 +376,10 @@ func TestRunnerPullStream(t *testing.T) {
 		{"error-200", func(f *fakeEngine) {
 			f.imageMissing = true
 			f.pullBody = []byte(`{"error":"boom","errorDetail":{"message":"PULL-SECRET-MARKER"}}` + "\n")
+		}, "failed", "IMAGE_UNAVAILABLE", 0, 3},
+		{"access-denied", func(f *fakeEngine) {
+			f.imageMissing = true
+			f.pullBody = []byte(`{"error":"pull access denied","errorDetail":{"message":"PULL-SECRET-MARKER"}}` + "\n")
 		}, "failed", "IMAGE_UNAVAILABLE", 0, 1},
 		{"detail-only", func(f *fakeEngine) {
 			f.imageMissing, f.pullOK = true, true
