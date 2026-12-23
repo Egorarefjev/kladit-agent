@@ -25,7 +25,7 @@ const maxCapacityGPUs = 16
 // unreliable host data skips the whole block. GPU probing shares one deadline and
 // never replaces the runner's per-job preflight before a container starts.
 func buildCapacity(ctx context.Context, p policy.Worker) *connection.JobCapacity {
-	if arch := runtime.GOARCH; arch != "amd64" && arch != "arm64" {
+	if connection.ArchCapability(runtime.GOARCH) == "" {
 		return nil
 	}
 	cpus := runtime.NumCPU()

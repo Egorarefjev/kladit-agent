@@ -114,7 +114,9 @@ func TestCapacityRejectsPolicyChangeDuringProbe(t *testing.T) {
 func TestSupervisorCapacityFollowsRequestAndPolicy(t *testing.T) {
 	root := privateDir(t)
 	profile := filepath.Join(root, "policy.json")
-	writeCapacityPolicy(t, profile, capacityPolicy(500, 4096, 100))
+	p := capacityPolicy(500, 4096, 100)
+	p.AllowIntelSharedGPU = true
+	writeCapacityPolicy(t, profile, p)
 	socket := fakeDocker(t, engineInfo())
 	var count atomic.Int32
 	done := make(chan struct{})
@@ -129,6 +131,27 @@ func TestSupervisorCapacityFollowsRequestAndPolicy(t *testing.T) {
 		case 1:
 			if !slices.Contains(request.Capabilities, connection.CapacityCapability) {
 				t.Error("capacity capability not advertised in normal mode")
+			}
+			if !slices.Contains(request.Capabilities, connection.IntelExecutionCapability) {
+				t.Error("Intel capability not advertised with the shared opt-in")
+			}
+			if !slices.Contains(request.Capabilities, connection.QueueIdleCapability) {
+				t.Error("idle worker did not advertise queue idle")
+			}
+			seen := make(map[string]bool)
+			for _, flag := range request.Capabilities {
+				if seen[flag] || len(flag) > 64 {
+					t.Errorf("duplicate or oversized capability %q", flag)
+				}
+				seen[flag] = true
+			}
+			for _, arch := range []string{"amd64", "arm64"} {
+				if seen[connection.ArchCapability(arch)] != (runtime.GOARCH == arch) {
+					t.Errorf("incorrect architecture advertisement for %s: %v", runtime.GOARCH, request.Capabilities)
+				}
+			}
+			if len(request.Capabilities) > 16 {
+				t.Errorf("capability list exceeded the backend bound: %v", request.Capabilities)
 			}
 			if request.Capacity != nil {
 				t.Error("capacity sent without a fresh request")

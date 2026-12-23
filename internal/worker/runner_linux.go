@@ -82,7 +82,8 @@ func (j *journal) emit(state, reason string, c *containerInfo) error {
 
 // tick reconciles local evidence first. An unacknowledged report is replayed exactly.
 // start_intent is a one-way barrier: neither created nor absent containers cross it twice.
-func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool) error {
+// A nil pulls coordinator disables background image pulls; a cache miss then stays preparing.
+func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool, pulls *imagePulls) error {
 	r := j.state.Current
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
@@ -218,7 +219,8 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		return j.emit("failed", err.Error(), nil)
 	}
 	if missing {
-		image, err := d.image(ctx, spec.Image)
+		key := pullKey{attemptID: r.Assignment.AttemptID, generation: r.Assignment.WorkerGeneration, digest: spec.Image}
+		image, err := pulls.prepareImage(ctx, d, key, r.Assignment.PrepareDeadlineAt)
 		if err != nil {
 			if errors.Is(err, errImageProfile) || errors.Is(err, errImageUnavailable) {
 				return j.emit("failed", err.Error(), nil)
@@ -236,6 +238,9 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			return err
 		}
 		config := buildContainer(r, spec, output)
+		if time.Now().After(*control.StartPermitExpiresAt) || time.Now().After(control.PrepareDeadlineAt) {
+			return nil
+		}
 		var created struct {
 			ID string `json:"Id"`
 		}

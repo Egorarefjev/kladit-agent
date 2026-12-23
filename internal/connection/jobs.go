@@ -48,6 +48,17 @@ const (
 // CapacityCapability opts an idle worker into the optional pool capacity block.
 const CapacityCapability = "jobs.capacity.v1"
 
+// archCapabilities is the single table of supported build architectures and
+// their one advertisement capability each. Older backends ignore unknown strings.
+var archCapabilities = map[string]string{
+	"amd64": "jobs.arch.amd64.v1",
+	"arm64": "jobs.arch.arm64.v1",
+}
+
+// ArchCapability returns the architecture capability for arch, or an empty
+// string for unsupported architectures.
+func ArchCapability(arch string) string { return archCapabilities[arch] }
+
 // JobCapacity is the optional pool capacity block of one clean idle sync. The API
 // never stores or echoes it and it grants nothing by itself.
 type JobCapacity struct {

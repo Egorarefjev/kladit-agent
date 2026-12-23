@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -100,6 +101,7 @@ func Run(ctx context.Context, options Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var calls sync.WaitGroup
 	defer func() { cancel(); calls.Wait() }()
+	pulls := imagePulls{retryDelays: pullRetryDelays}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var pending <-chan syncResult
@@ -127,7 +129,7 @@ func Run(ctx context.Context, options Options) error {
 			return err
 		}
 		observeCtx, done := context.WithTimeout(ctx, 2*time.Second)
-		err = j.tick(observeCtx, docker, options, nil, false)
+		err = j.tick(observeCtx, docker, options, nil, false, &pulls)
 		done()
 		if err != nil {
 			return err
@@ -156,6 +158,7 @@ func Run(ctx context.Context, options Options) error {
 		p, policyErr = policy.LoadWorker(options.PolicyPath)
 		allowed := policyErr == nil && p.ExecuteAllowed()
 		r := j.state.Current
+		pulls.recheck(r, allowed, time.Now())
 		settled := r == nil || (r.Runtime != nil && j.stopped() && r.Runtime.StopReason == "" && r.Acked && r.Report.Event.State == "finalizing")
 		if !allowed && notifiedDenied && settled {
 			if policyErr != nil {
@@ -175,6 +178,9 @@ func Run(ctx context.Context, options Options) error {
 					connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability)
 				if policyErr == nil && p.AllowIntelSharedGPU {
 					request.Capabilities = append(request.Capabilities, connection.IntelExecutionCapability)
+				}
+				if arch := connection.ArchCapability(runtime.GOARCH); arch != "" {
+					request.Capabilities = append(request.Capabilities, arch)
 				}
 			} else {
 				capacityRequested = false
@@ -248,6 +254,8 @@ func Run(ctx context.Context, options Options) error {
 		case <-ctx.Done():
 			return j.stopResult()
 		case <-ticker.C:
+		case outcome := <-pulls.done:
+			pulls.settle(outcome, j.state.Current, allowed, time.Now())
 		case read := <-readPending:
 			delete(readActive, read.id)
 			if read.consumed {
@@ -324,6 +332,8 @@ func Run(ctx context.Context, options Options) error {
 				}
 				continue
 			}
+			// A control cancel/disable/stop must drop an in-flight pull without waiting on its channel.
+			pulls.recheck(j.state.Current, allowed, time.Now())
 			backendIdle = j.draining() && !sentAllowed && j.state.Current == nil && result.response.Assignment == nil
 			for id, expires := range readConsumed {
 				if !time.Now().Before(expires) {
@@ -343,17 +353,18 @@ func Run(ctx context.Context, options Options) error {
 					readPending <- resultReadDone{item.request.RequestID, item.request.ExpiresAt, consumed, err}
 				}(item)
 			}
-			// Preparation may pull an image; an active execution only gets a bounded observation.
+			// Preparation gets a bounded observation; the image pull itself runs in the background.
 			budget := 2 * time.Second
 			if r := j.state.Current; r != nil && r.Runtime != nil && r.Runtime.Phase == "preparing" {
 				budget = 30 * time.Second
 			}
 			observeCtx, done := context.WithTimeout(ctx, budget)
-			err = j.tick(observeCtx, docker, options, result.response.Assignment, result.response.Enabled)
+			err = j.tick(observeCtx, docker, options, result.response.Assignment, result.response.Enabled, &pulls)
 			done()
 			if err != nil {
 				return err
 			}
+			pulls.launch(ctx, docker, &calls, time.Now())
 		}
 	}
 }
