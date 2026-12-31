@@ -309,3 +309,102 @@ func TestLogsBatchShortLines(t *testing.T) {
 		t.Fatal("short lines were not batched", err)
 	}
 }
+
+func TestLogsTwoAttemptsInterleavedFragments(t *testing.T) {
+	a := logState{}
+	b := logState{Stream: 1}
+	steps := []struct {
+		state  *logState
+		stream byte
+		data   string
+	}{
+		{&a, 1, "A-out"}, {&b, 2, "B-err"}, {&a, 1, "A-out-2"}, {&b, 2, "B-err-2"},
+	}
+	for _, step := range steps {
+		if err := readLogChunk(bytes.NewReader(logFrame(step.stream, logStamp, []byte(step.data))), step.state, false); err != nil {
+			t.Fatal(err)
+		}
+		if step.state.Pending == nil || string(step.state.Pending.Data) != step.data {
+			t.Fatalf("fragment for stream %d changed: %+v", step.stream, step.state.Pending)
+		}
+		if step.state.Pending.Stream != []string{"stdout", "stderr"}[step.state.Stream] {
+			t.Fatalf("fragment stream changed: %+v", step.state.Pending)
+		}
+		step.state.Seq = step.state.Pending.Seq
+		step.state.Pending = nil
+	}
+	if a.Seq != 2 || b.Seq != 2 || a.Bytes != len("A-out")+len("A-out-2") || b.Bytes != len("B-err")+len("B-err-2") {
+		t.Fatalf("attempts shared sequence or bytes: a=%+v b=%+v", a, b)
+	}
+	if a.Cursors[0].Since != logStamp || b.Cursors[1].Since != logStamp || a.Cursors[1].Since != "" || b.Cursors[0].Since != "" {
+		t.Fatalf("attempts shared cursors: a=%+v b=%+v", a, b)
+	}
+}
+
+func TestNextLogRecordRotatesTwoAttempts(t *testing.T) {
+	j, _, _ := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	for _, r := range j.allRecords() {
+		r.Runtime.ContainerID = strings.Repeat("b", 64)
+		r.Runtime.Deadline = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+		r.Logs = &logState{Pending: &connection.JobLogChunk{Seq: 1, Stream: "stdout", Data: []byte("pending")}, Bytes: 7}
+	}
+	first, err := j.nextLogRecord()
+	if err != nil || first == nil || first.Assignment.AttemptID != j.slotRecord(0).Assignment.AttemptID {
+		t.Fatalf("first log record was not slot 0: %+v %v", first, err)
+	}
+	second, err := j.nextLogRecord()
+	if err != nil || second == nil || second.Assignment.AttemptID != j.slotRecord(1).Assignment.AttemptID {
+		t.Fatalf("second log record was not slot 1: %+v %v", second, err)
+	}
+	third, err := j.nextLogRecord()
+	if err != nil || third == nil || third.Assignment.AttemptID != j.slotRecord(0).Assignment.AttemptID {
+		t.Fatalf("log rotation did not return to slot 0: %+v %v", third, err)
+	}
+}
+
+func TestLogsTwoAttemptsPendingUploadIsolation(t *testing.T) {
+	j, options, controls := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	for slot, r := range j.allRecords() {
+		r.Logs = &logState{Pending: &connection.JobLogChunk{Seq: 1, Stream: "stdout", Data: []byte{slot + 1}}, Bytes: 1}
+		_ = slot
+	}
+	_ = controls
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req connection.JobLogsRequest
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			t.Error("bad log request")
+			return
+		}
+		if req.AttemptID == j.slotRecord(0).Assignment.AttemptID {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"error":{"code":"JOB_LOG_CONFLICT"}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"ack":{"attempt_id":%q,"seq":%d},"next_seq":%d}`, req.AttemptID, req.Seq, req.Seq+1)
+	}))
+	defer server.Close()
+	options.ConfigPath, options.TokenPath = connectionFixture(t, options.StatePath, server)
+	client, err := workerClient(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	a := runLogTask(context.Background(), nil, client, options, *j.slotRecord(0))
+	var delivery *connection.JobLogsError
+	if !errors.As(a.err, &delivery) || delivery.Status != 429 || delivery.RetryAfter != 60*time.Second {
+		t.Fatalf("attempt 0 retry status lost: %+v", a.err)
+	}
+	if a.logs.Pending == nil || a.logs.Pending.Seq != 1 || !bytes.Equal(a.logs.Pending.Data, []byte{1}) || a.logs.Seq != 0 {
+		t.Fatalf("attempt 0 pending changed on retry: %+v", a.logs)
+	}
+	b := runLogTask(context.Background(), nil, client, options, *j.slotRecord(1))
+	if b.err != nil || b.logs.Seq != 1 || b.logs.Pending != nil {
+		t.Fatalf("attempt 1 upload blocked by attempt 0 retry: %+v %v", b.logs, b.err)
+	}
+	if j.slotRecord(0).Logs == nil || j.slotRecord(0).Logs.Pending == nil || j.slotRecord(1).Logs == nil || j.slotRecord(1).Logs.Pending == nil {
+		t.Fatal("journal records were mutated by unpersisted log tasks")
+	}
+}

@@ -67,6 +67,36 @@ func capacitySnapshot(j *journal, p policy.Worker) ([]reservedAttempt, []string)
 	return reserved, ids
 }
 
+// logReadyForAttempt reports whether this attempt may be launched now.
+// A backoff recorded for one attempt never blocks another attempt;
+// the global nextLog gate still enforces one upload per second.
+func logReadyForAttempt(next map[string]time.Time, attempt string, now time.Time) bool {
+	until, ok := next[attempt]
+	return !ok || !now.Before(until)
+}
+
+// logRecordError records a per-attempt backoff for a failed log task.
+// The global rate gate remains one second; only this attempt waits
+// for the longer backoff.
+func logRecordError(attempt string, backoffs map[string]time.Duration, next map[string]time.Time, now time.Time, retryAfter time.Duration) {
+	backoff := backoffs[attempt]
+	if backoff == 0 {
+		backoff = time.Second
+	}
+	backoff = min(backoff*2, 60*time.Second)
+	if retryAfter > backoff {
+		backoff = retryAfter
+	}
+	backoffs[attempt] = backoff
+	next[attempt] = now.Add(backoff)
+}
+
+// logRecordSuccess resets only this attempt's backoff.
+func logRecordSuccess(attempt string, backoffs map[string]time.Duration, next map[string]time.Time, now time.Time) {
+	backoffs[attempt] = time.Second
+	next[attempt] = now.Add(time.Second)
+}
+
 // Only the supervisor reads the journal. A free slot still requires a successful
 // runtime preflight in the outgoing sync task before advertising idle.
 func (j *journal) prepareQueueSync(request *connection.JobsRequest, log io.Writer) bool {
@@ -166,7 +196,8 @@ func Run(ctx context.Context, options Options) error {
 	var logPending <-chan logResult
 	var logCancel context.CancelFunc
 	nextLog := time.Time{}
-	logBackoff := time.Second
+	logNextByAttempt := map[string]time.Time{}
+	logBackoffByAttempt := map[string]time.Duration{}
 	nextSync := time.Time{}
 	v2Slot, v2Pass := 0, false
 	notifiedDenied, sentAllowed, failed := false, false, false
@@ -392,7 +423,11 @@ func Run(ctx context.Context, options Options) error {
 			if logErr != nil {
 				return logErr
 			}
-			if record != nil {
+			if record != nil && !logReadyForAttempt(logNextByAttempt, record.Assignment.AttemptID, time.Now()) {
+				// This attempt is backing off; nextLogRecord has
+				// already rotated it to the tail, so the next
+				// pass can launch another attempt.
+			} else if record != nil {
 				result := make(chan logResult, 1)
 				logPending = result
 				budget := 2 * time.Second
@@ -435,10 +470,10 @@ func Run(ctx context.Context, options Options) error {
 			logCancel = nil
 			nextLog = time.Now().Add(time.Second)
 			if result.err != nil {
-				logBackoff = min(logBackoff*2, 60*time.Second)
 				var rejected *connection.JobLogsError
+				retryAfter := time.Duration(0)
 				if errors.As(result.err, &rejected) {
-					logBackoff = max(logBackoff, rejected.RetryAfter)
+					retryAfter = rejected.RetryAfter
 					if rejected.Status == 401 || rejected.Status == 403 {
 						fatal = result.err
 						if err = j.noteStopAll("AGENT_REVOKED"); err != nil {
@@ -446,9 +481,9 @@ func Run(ctx context.Context, options Options) error {
 						}
 					}
 				}
-				nextLog = time.Now().Add(logBackoff)
+				logRecordError(result.attempt, logBackoffByAttempt, logNextByAttempt, time.Now(), retryAfter)
 			} else {
-				logBackoff = time.Second
+				logRecordSuccess(result.attempt, logBackoffByAttempt, logNextByAttempt, time.Now())
 				if err = j.saveLogs(result); err != nil {
 					return err
 				}

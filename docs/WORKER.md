@@ -197,6 +197,9 @@ The worker checks the same bounds again when accepting a new assignment. Reachin
 a limit leaves reports, ACKs, log delivery and result reads available under their
 usual permissions. Preserve the journal and reconcile the generation with the
 operator before retirement. Deleting history can defeat replay protection.
+For `sync-v2`, a late ACK or replayed assignment for an attempt whose terminal
+ACK already freed its slot is a no-op: it does not reactivate the completed
+attempt or stop the attempt now occupying the slot.
 
 ## Pool capacity
 
@@ -273,7 +276,8 @@ storage (at most 8 MiB raw pending bytes, plus bounded specs/cursors/JSON overhe
 
 One log task at a time runs independently from sync and local TERM/KILL observation.
 Collection has a two-second budget, upload ten seconds; uploads are at most one per
-second. Transient/429 failures use capped backoff and bounded Retry-After. Local
+second. Retry/backoff is tracked per attempt, so one attempt's transient/429
+failure does not delay another attempt's upload. Local
 policy is checked before both collection and upload. Owner disable can still drain
 already assigned logs; local execute denial suppresses log data. Upload 401/403
 also triggers local cleanup. Gap/conflict/expired/permanent log rejections retain a

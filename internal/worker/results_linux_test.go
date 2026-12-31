@@ -187,3 +187,102 @@ func TestResultReadsBindHistoryRecheckPolicyAndScopeRejections(t *testing.T) {
 		t.Fatal("reply was not delivered")
 	}
 }
+
+func ackSlot(t *testing.T, j *journal, slot, seq int) {
+	t.Helper()
+	r := j.slotRecord(slot)
+	if err := j.acceptSlot(slot, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: slot, SlotCount: j.slotCount(), ACK: &connection.JobACK{AttemptID: r.Assignment.AttemptID, Seq: uint64(seq)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exitedParallelRecords(t *testing.T) (*journal, Options) {
+	t.Helper()
+	j, options, _ := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	started := time.Now().Add(-time.Second).UTC()
+	for _, r := range j.allRecords() {
+		r.Runtime = &execution{Phase: "exited", ContainerID: strings.Repeat("b", 64), ImageID: "sha256:" + strings.Repeat("a", 64), TimeoutSeconds: 30, StartedAt: started.Format(time.RFC3339Nano), Deadline: started.Add(30 * time.Second).Format(time.RFC3339Nano), Exit: &exitObservation{StartedAt: started.Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano)}}
+		r.Report.Event = connection.JobEvent{Seq: 2, State: "running", ContainerID: r.Runtime.ContainerID, StartedAt: r.Runtime.StartedAt}
+		r.Acked = false
+	}
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	return j, options
+}
+
+func TestResultReadsSameFilenameDifferentAttempts(t *testing.T) {
+	j, options := exitedParallelRecords(t)
+	defer j.Close()
+	outputs := []string{}
+	for _, r := range j.allRecords() {
+		output := filepath.Join(options.StatePath, "jobs", r.Assignment.JobID, r.Assignment.AttemptID, "output")
+		if err := os.MkdirAll(output, 0700); err != nil {
+			t.Fatal(err)
+		}
+		outputs = append(outputs, output)
+	}
+	if err := os.WriteFile(filepath.Join(outputs[0], "result"), []byte("A"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outputs[1], "result"), []byte("BB"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 70; i++ {
+		if err := os.WriteFile(filepath.Join(outputs[0], fmt.Sprintf("f%02d", i)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.completeOutput(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []int{0, 1} {
+		ackSlot(t, j, slot, 2)
+		if _, err := j.advanceExitRecord(j.slotRecord(slot)); err != nil {
+			t.Fatal(err)
+		}
+		ackSlot(t, j, slot, 3)
+		if _, err := j.advanceExitRecord(j.slotRecord(slot)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := []connection.ResultReadRequest{}
+	for i, r := range j.allRecords() {
+		requests = append(requests, connection.ResultReadRequest{RequestID: fmt.Sprintf("12345678-1234-4234-8234-123456789ab%d", i), JobID: r.Assignment.JobID, AttemptID: r.Assignment.AttemptID, SpecHash: r.Assignment.SpecHash, WorkerGeneration: r.Assignment.WorkerGeneration, RequestToken: strings.Repeat("a", 43), Kind: "list", ExpiresAt: time.Now().Add(25 * time.Second)})
+	}
+	work := j.prepareResultReads(requests)
+	if len(work) != 2 || work[0].denied != "" || work[1].denied != "" {
+		t.Fatalf("parallel results denied: %+v", work)
+	}
+	listingA, code := readResultListing(context.Background(), j.root, requests[0])
+	if code != "" || listingA == nil || listingA.NextCursor == nil {
+		t.Fatalf("attempt A listing has no cursor: %s %+v", code, listingA)
+	}
+	seenA := map[string]int64{}
+	for _, e := range listingA.Entries {
+		if e.Name == "result" && e.SizeBytes != nil {
+			seenA[e.Name] = *e.SizeBytes
+		}
+	}
+	if seenA["result"] != 1 {
+		t.Fatalf("attempt A result size wrong: %+v", listingA)
+	}
+	listingB, code := readResultListing(context.Background(), j.root, requests[1])
+	if code != "" || listingB == nil {
+		t.Fatalf("attempt B listing failed: %s", code)
+	}
+	seenB := map[string]int64{}
+	for _, e := range listingB.Entries {
+		if e.Name == "result" && e.SizeBytes != nil {
+			seenB[e.Name] = *e.SizeBytes
+		}
+	}
+	if seenB["result"] != 2 {
+		t.Fatalf("attempt B result size wrong: %+v", listingB)
+	}
+	foreign := requests[1]
+	foreign.Cursor = listingA.NextCursor
+	if _, code := readResultListing(context.Background(), j.root, foreign); code != "RESULT_CHANGED" {
+		t.Fatal("attempt A cursor accepted for attempt B", code)
+	}
+}

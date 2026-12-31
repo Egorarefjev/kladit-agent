@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -750,5 +751,194 @@ func TestSupervisorReplaysLegacyReportWithDisabledPolicy(t *testing.T) {
 	defer saved.Close()
 	if saved.state.Current != nil {
 		t.Fatal("legacy terminal report was not acknowledged")
+	}
+}
+
+func TestAcceptSlotStaleAfterSlotFreed(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.emitRecord(j.slotRecord(1), "failed", "PREPARATION_FAILED", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if j.slotRecord(1) != nil {
+		t.Fatal("terminal ACK did not free slot 1")
+	}
+	report0 := j.slotRecord(0).Report
+	// Late ACK and replayed assignment for the freed attempt must be
+	// no-ops and must not stop or change slot 0.
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 2}}); err != nil {
+		t.Fatal("late ACK after slot freed was not dropped", err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("replayed completed assignment was not a no-op", err)
+	}
+	if j.slotRecord(1) != nil || j.slotRecord(0) == nil || j.slotRecord(0).Report != report0 {
+		t.Fatal("late response reactivated slot 1 or changed slot 0")
+	}
+}
+
+func TestAcceptSlotTerminalReplayAfterSlotReoccupied(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.emitRecord(j.slotRecord(1), "failed", "PREPARATION_FAILED", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if j.slotRecord(1) != nil {
+		t.Fatal("terminal ACK did not free slot 1")
+	}
+	// Reoccupy slot 1 with a different attempt, then replay the
+	// completed attempt for that slot.
+	b := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ddd", "GPU-c")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &b}); err != nil {
+		t.Fatal(err)
+	}
+	reportB := j.slotRecord(1).Report
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("terminal replay after slot reoccupied was not dropped", err)
+	}
+	if j.slotRecord(1) == nil || j.slotRecord(1).Assignment.AttemptID != b.AttemptID || j.slotRecord(1).Report != reportB || j.slotRecord(0) == nil {
+		t.Fatal("terminal replay replaced the new occupant or changed slot 0")
+	}
+}
+
+func TestJournalSizeCandidateRejectsWithoutMutation(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	generation := j.state.Generation
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 1, Assignment: &a0}); err != nil {
+		t.Fatal(err)
+	}
+	huge := &record{Assignment: connection.JobAssignment{AttemptID: "12345678-1234-4234-8234-123456789ccc", Spec: json.RawMessage(strings.Repeat("x", journalByteLimit))}}
+	if !j.wouldExceedJournalLimit(j.candidateStateWith(1, huge)) {
+		t.Fatal("oversized candidate was not rejected")
+	}
+	if j.slotRecord(1) != nil || j.slotRecord(0) == nil {
+		t.Fatal("size check mutated journal state")
+	}
+	if j.wouldExceedJournalLimit(j.candidateStateWith(1, &record{Assignment: connection.JobAssignment{AttemptID: "12345678-1234-4234-8234-123456789ccc"}})) {
+		t.Fatal("ordinary candidate rejected by size check")
+	}
+}
+
+func TestLogBackoffIsPerAttempt(t *testing.T) {
+	now := time.Now()
+	backoffs := map[string]time.Duration{}
+	next := map[string]time.Time{}
+	logRecordError("attempt-a", backoffs, next, now, 60*time.Second)
+	if backoffs["attempt-a"] != 60*time.Second || logReadyForAttempt(next, "attempt-a", now) {
+		t.Fatal("attempt A backoff not recorded")
+	}
+	if !logReadyForAttempt(next, "attempt-b", now) {
+		t.Fatal("attempt A backoff blocked attempt B")
+	}
+	logRecordError("attempt-b", backoffs, next, now, 0)
+	if backoffs["attempt-b"] != 2*time.Second || logReadyForAttempt(next, "attempt-b", now) {
+		t.Fatal("attempt B backoff not doubled from one second")
+	}
+	logRecordSuccess("attempt-a", backoffs, next, now)
+	if backoffs["attempt-a"] != time.Second || !logReadyForAttempt(next, "attempt-a", now.Add(2*time.Second)) {
+		t.Fatal("attempt A success did not reset its backoff")
+	}
+}
+
+func TestSupervisorSyncV2OutagePreservesBothSlots(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	socket := fakeDocker(t, engineInfo())
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		var request connection.JobsRequestV2
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Version != 2 || request.SlotCount != 2 {
+			t.Error("bad sync-v2 request")
+			return
+		}
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	// Wait until the outage retry reaches both slots, then stop.
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop after sync outage")
+	}
+	j, err := openJournal(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if len(j.allRecords()) != 0 {
+		t.Fatal("sync outage created records")
 	}
 }

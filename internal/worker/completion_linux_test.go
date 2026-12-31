@@ -169,3 +169,50 @@ func TestCompletionCancellationAndExitOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionTwoAttemptsSameFilename(t *testing.T) {
+	j, options, _ := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	started := time.Now().Add(-time.Second).UTC()
+	outputs := []string{}
+	for _, r := range j.allRecords() {
+		r.Runtime = &execution{Phase: "exited", ContainerID: strings.Repeat("b", 64), ImageID: "sha256:" + strings.Repeat("a", 64), TimeoutSeconds: 30, StartedAt: started.Format(time.RFC3339Nano), Deadline: started.Add(30 * time.Second).Format(time.RFC3339Nano), Exit: &exitObservation{StartedAt: started.Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano)}}
+		r.Report.Event = connection.JobEvent{Seq: 2, State: "running", ContainerID: r.Runtime.ContainerID, StartedAt: r.Runtime.StartedAt}
+		r.Acked = false
+		output := filepath.Join(options.StatePath, "jobs", r.Assignment.JobID, r.Assignment.AttemptID, "output")
+		if err := os.MkdirAll(output, 0700); err != nil {
+			t.Fatal(err)
+		}
+		outputs = append(outputs, output)
+	}
+	if err := os.WriteFile(filepath.Join(outputs[0], "result"), []byte("A"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outputs[1], "result"), []byte("BB"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.completeOutputRecord(j.slotRecord(0), context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if j.slotRecord(0).Runtime.Completion == nil || j.slotRecord(1).Runtime.Completion != nil {
+		t.Fatal("completing attempt A changed attempt B completion")
+	}
+	if j.slotRecord(1).Report.Event.Seq != 2 || j.slotRecord(1).Report.Event.State != "running" {
+		t.Fatal("completing attempt A changed attempt B report")
+	}
+	if data, err := os.ReadFile(filepath.Join(outputs[0], "result")); err != nil || string(data) != "A" {
+		t.Fatal("attempt A output changed", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(outputs[1], "result")); err != nil || string(data) != "BB" {
+		t.Fatal("attempt B output changed by attempt A completion", err)
+	}
+	if err := j.completeOutputRecord(j.slotRecord(1), context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if j.slotRecord(1).Runtime.Completion == nil {
+		t.Fatal("attempt B completion missing after its own completion")
+	}
+}

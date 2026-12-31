@@ -203,6 +203,26 @@ func (j *journal) accept(response connection.JobsResponse) error {
 // acceptSlot handles one v2 response for a specific slot. A lost
 // response replay returns the already persisted record; a changed
 // assignment for the same slot or attempt is rejected.
+// isStaleACK reports whether an ACK refers to an already completed
+// attempt whose terminal ACK freed its slot. Such a late ACK must be
+// dropped without stopping the attempt now occupying the slot.
+func (j *journal) isStaleACK(ack *connection.JobACK) bool {
+	if ack == nil || !connection.ValidJobIdentity(ack.AttemptID) || ack.Seq == 0 || ack.Seq > 9007199254740991 {
+		return false
+	}
+	for _, other := range j.allRecords() {
+		if other.Assignment.AttemptID == ack.AttemptID {
+			return false
+		}
+	}
+	var r record
+	if err := j.read(".done-"+ack.AttemptID+".json", &r); err != nil {
+		return false
+	}
+	return validRecord(&r, j.state.Generation) && terminalState(r.Report.Event.State) &&
+		r.Report.AttemptID == ack.AttemptID && r.Report.Event.Seq == ack.Seq
+}
+
 func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error {
 	if !connection.ValidSlotRange(slot, j.slotCount()) || response.Slot != slot || response.SlotCount != j.slotCount() {
 		return fmt.Errorf("invalid slot response; reconciliation required")
@@ -210,19 +230,24 @@ func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error
 	if response.ACK != nil {
 		r := j.slotRecord(slot)
 		if r == nil || response.ACK.AttemptID != r.Report.AttemptID || response.ACK.Seq != r.Report.Event.Seq {
-			return fmt.Errorf("unexpected worker ACK; reconciliation required")
-		}
-		if terminalState(r.Report.Event.State) {
-			if err := j.write(".done-"+r.Assignment.AttemptID+".json", r); err != nil {
+			if !j.isStaleACK(response.ACK) {
+				return fmt.Errorf("unexpected worker ACK; reconciliation required")
+			}
+			// Late ACK for a freed slot: drop it and handle any
+			// new assignment below without touching other slots.
+		} else {
+			if terminalState(r.Report.Event.State) {
+				if err := j.write(".done-"+r.Assignment.AttemptID+".json", r); err != nil {
+					return err
+				}
+				j.queueLogs(r.Assignment.AttemptID)
+				j.setSlotRecord(slot, nil)
+			} else {
+				r.Acked = true
+			}
+			if err := j.save(); err != nil {
 				return err
 			}
-			j.queueLogs(r.Assignment.AttemptID)
-			j.setSlotRecord(slot, nil)
-		} else {
-			r.Acked = true
-		}
-		if err := j.save(); err != nil {
-			return err
 		}
 	}
 	a := response.Assignment
@@ -243,6 +268,16 @@ func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error
 			}
 			return nil
 		}
+	}
+	// A replay of a terminally completed attempt is a no-op even
+	// when this slot has since been reoccupied by another attempt.
+	// Check it before the occupant and GPU-reservation checks, as
+	// for stale ACKs, so a lost response cannot stop the new occupant.
+	var done record
+	if err := j.read(".done-"+a.AttemptID+".json", &done); err == nil &&
+		validRecord(&done, j.state.Generation) && sameAssignment(done.Assignment, *a) &&
+		terminalState(done.Report.Event.State) {
+		return nil
 	}
 	if r := j.slotRecord(slot); r != nil {
 		if !sameAssignment(r.Assignment, *a) {
@@ -269,6 +304,14 @@ func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error
 		if !validRecord(&r, j.state.Generation) || !sameAssignment(r.Assignment, *a) {
 			return fmt.Errorf("completed assignment changed; reconciliation required")
 		}
+		if terminalState(r.Report.Event.State) {
+			// Terminal ACK already freed this slot; a replay must
+			// not reactivate the completed attempt.
+			return nil
+		}
+		if j.wouldExceedJournalLimit(j.candidateStateWith(slot, &r)) {
+			return fmt.Errorf("worker journal exceeds its bound; reconciliation required")
+		}
 		j.setSlotRecord(slot, &r)
 		return j.save()
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -289,6 +332,9 @@ func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error
 			AssignmentToken: a.AssignmentToken,
 			Event: connection.JobEvent{Seq: 1, State: "preparing"},
 		},
+	}
+	if j.wouldExceedJournalLimit(j.candidateStateWith(slot, &r)) {
+		return fmt.Errorf("worker journal exceeds its bound; reconciliation required")
 	}
 	j.setSlotRecord(slot, &r)
 	return j.save()

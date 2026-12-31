@@ -149,12 +149,47 @@ func (j *journal) readOwned(name string, value any, uid uint32) error {
 	return nil
 }
 
-func (j *journal) write(name string, value any) error {
+func encodeJournalValue(value any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false) // This private JSON file is never embedded in HTML.
-	err := encoder.Encode(value)
-	data := encoded.Bytes()
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
+}
+
+func (j *journal) wouldExceedJournalLimit(candidate journalState) bool {
+	data, err := encodeJournalValue(candidate)
+	return err != nil || len(data) > journalByteLimit
+}
+
+func (j *journal) candidateStateWith(slot int, r *record) journalState {
+	candidate := j.state
+	if candidate.Slots != nil {
+		slots := make(map[int]*record, len(candidate.Slots)+1)
+		for k, v := range candidate.Slots {
+			slots[k] = v
+		}
+		candidate.Slots = slots
+	}
+	if slot == 0 {
+		candidate.Current = r
+	} else {
+		if candidate.Slots == nil {
+			candidate.Slots = map[int]*record{}
+		}
+		candidate.Slots[slot] = r
+	}
+	candidate.Version = 1
+	if len(candidate.Slots) > 0 {
+		candidate.Version = 2
+	}
+	return candidate
+}
+
+func (j *journal) write(name string, value any) error {
+	data, err := encodeJournalValue(value)
 	if err != nil || len(data) > journalByteLimit {
 		return fmt.Errorf("worker journal exceeds its bound")
 	}
