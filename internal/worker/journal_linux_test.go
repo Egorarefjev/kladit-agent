@@ -83,7 +83,7 @@ func TestJournalFitsValidWireSpecAndPendingLogs(t *testing.T) {
 				t.Fatal("valid assignment cannot be journaled", err)
 			}
 			if mode == "secret-bindings-with-logs" {
-				if err := j.selectSecrets(Options{StatePath: path}, p, spec); err != nil {
+				if err := j.selectSecretsRecord(j.slotRecord(0), Options{StatePath: path}, p, spec); err != nil {
 					t.Fatal(err)
 				}
 				run := j.state.Current.Runtime

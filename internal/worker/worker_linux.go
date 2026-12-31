@@ -156,7 +156,7 @@ func Run(ctx context.Context, options Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var calls sync.WaitGroup
 	defer func() { cancel(); calls.Wait() }()
-	pulls := imagePulls{retryDelays: pullRetryDelays}
+	pulls := newImagePulls(pullRetryDelays)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var pending <-chan syncResult
@@ -184,14 +184,16 @@ func Run(ctx context.Context, options Options) error {
 			}
 			return err
 		}
-		observeCtx, done := context.WithTimeout(ctx, 2*time.Second)
 		for _, rec := range j.allRecords() {
-			if err = j.tickRecord(rec, observeCtx, docker, options, nil, false, &pulls); err != nil {
-				done()
+			// Each record gets its own observation deadline so one
+			// attempt cannot consume another attempt's timer.
+			observeCtx, done := context.WithTimeout(ctx, 2*time.Second)
+			err = j.tickRecord(rec, observeCtx, docker, options, nil, false, &pulls)
+			done()
+			if err != nil {
 				return err
 			}
 		}
-		done()
 		if err != nil {
 			return err
 		}
@@ -226,7 +228,7 @@ func Run(ctx context.Context, options Options) error {
 		}
 		p, policyErr = policy.LoadWorker(options.PolicyPath)
 		allowed := policyErr == nil && p.ExecuteAllowed()
-		r := j.state.Current
+		r := j.slotRecord(0)
 		for _, rec := range j.allRecords() {
 			pulls.recheck(rec, allowed, time.Now())
 		}
@@ -413,7 +415,7 @@ func Run(ctx context.Context, options Options) error {
 		case <-ctx.Done():
 			return j.stopResult()
 		case <-ticker.C:
-		case outcome := <-pulls.done:
+		case outcome := <-pulls.outcomes:
 			pulls.settle(outcome, j.recordByAttempt(outcome.key.attemptID), allowed, time.Now())
 		case read := <-readPending:
 			delete(readActive, read.id)
@@ -560,7 +562,7 @@ func Run(ctx context.Context, options Options) error {
 				}
 				continue
 			}
-			if err = j.control(result.response.Assignment, result.response.Enabled); err != nil {
+			if err = j.controlRecord(j.slotRecord(0), result.response.Assignment, result.response.Enabled); err != nil {
 				fatal = err
 				if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
 					return err
@@ -568,7 +570,7 @@ func Run(ctx context.Context, options Options) error {
 				continue
 			}
 			// A control cancel/disable/stop must drop an in-flight pull without waiting on its channel.
-			pulls.recheck(j.state.Current, allowed, time.Now())
+			pulls.recheck(j.slotRecord(0), allowed, time.Now())
 			backendIdle = j.draining() && !sentAllowed && !j.anyActive() && result.response.Assignment == nil
 			for id, expires := range readConsumed {
 				if !time.Now().Before(expires) {
@@ -590,11 +592,11 @@ func Run(ctx context.Context, options Options) error {
 			}
 			// Preparation gets a bounded observation; the image pull itself runs in the background.
 			budget := 2 * time.Second
-			if r := j.state.Current; r != nil && r.Runtime != nil && r.Runtime.Phase == "preparing" {
+			if r := j.slotRecord(0); r != nil && r.Runtime != nil && r.Runtime.Phase == "preparing" {
 				budget = 30 * time.Second
 			}
 			observeCtx, done := context.WithTimeout(ctx, budget)
-			err = j.tick(observeCtx, docker, options, result.response.Assignment, result.response.Enabled, &pulls)
+			err = j.tickRecord(j.slotRecord(0), observeCtx, docker, options, result.response.Assignment, result.response.Enabled, &pulls)
 			done()
 			if err != nil {
 				return err

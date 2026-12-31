@@ -431,7 +431,7 @@ func TestJournalRestartLockACKAndTombstone(t *testing.T) {
 	if j.state.Current == nil || !j.state.Current.Acked {
 		t.Fatal("preparing ACK lost active state")
 	}
-	if err = j.emit("failed", "PREPARATION_FAILED", nil); err != nil {
+	if err = j.emitRecord(j.slotRecord(0), "failed", "PREPARATION_FAILED", nil); err != nil {
 		t.Fatal(err)
 	}
 	report = j.state.Current.Report

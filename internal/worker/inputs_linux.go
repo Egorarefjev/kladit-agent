@@ -59,9 +59,6 @@ func resourceSourceAllowed(source string, options Options) bool {
 }
 
 // Resolve only local policy paths. The dataset owner must keep paths/content immutable.
-func (j *journal) selectInput(options Options, p policy.Worker, spec jobSpec) error {
-	return j.selectInputRecord(j.state.Current, options, p, spec)
-}
 func (j *journal) selectInputRecord(r *record, options Options, p policy.Worker, spec jobSpec) error {
 	if spec.InputID == nil {
 		return nil

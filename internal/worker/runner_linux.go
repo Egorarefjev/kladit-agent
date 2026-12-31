@@ -56,9 +56,6 @@ func ownsContainer(r *record, c *containerInfo) bool {
 	return true
 }
 
-func (j *journal) emit(state, reason string, c *containerInfo) error {
-	return j.emitRecord(j.state.Current, state, reason, c)
-}
 func (j *journal) emitRecord(r *record, state, reason string, c *containerInfo) error {
 	event := connection.JobEvent{Seq: r.Report.Event.Seq + 1, State: state, Reason: reason}
 	if r.Runtime != nil && r.Runtime.StartedAt != "" {
@@ -82,12 +79,11 @@ func (j *journal) emitRecord(r *record, state, reason string, c *containerInfo) 
 	return j.save()
 }
 
-// tick reconciles local evidence first. An unacknowledged report is replayed exactly.
-// start_intent is a one-way barrier: neither created nor absent containers cross it twice.
-// A nil pulls coordinator disables background image pulls; a cache miss then stays preparing.
-func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool, pulls *imagePulls) error {
-	return j.tickRecord(j.state.Current, ctx, d, options, control, enabled, pulls)
-}
+// tickRecord reconciles local evidence first for one specific record.
+// An unacknowledged report is replayed exactly. start_intent is a one-way
+// barrier: neither created nor absent containers cross it twice. A nil
+// pulls coordinator disables background image pulls; a cache miss then
+// stays preparing.
 func (j *journal) tickRecord(r *record, ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool, pulls *imagePulls) error {
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
@@ -301,6 +297,11 @@ func (j *journal) tickRecord(r *record, ctx context.Context, d *dockerClient, op
 	if err = j.jobPreflightRecord(r, ctx, options, p, spec); err != nil {
 		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
+	// Re-check the GPU reservation immediately before start, excluding
+	// this record's own reserve exactly once, as before create.
+	if gpuReservedByOther(j, r, spec) {
+		return j.emitRecord(r, "failed", "GPU_NOT_ALLOWED", nil)
+	}
 	if time.Now().After(*control.StartPermitExpiresAt) || time.Now().After(control.PrepareDeadlineAt) {
 		return nil
 	}
@@ -317,27 +318,31 @@ func (j *journal) tickRecord(r *record, ctx context.Context, d *dockerClient, op
 	return nil
 }
 
-// gpuReservedByOther reports whether another active slot already
-// reserves the same physical GPU. One launch occupies one card.
+// gpuReservedByOther reports whether another active record already
+// reserves the same physical GPU. One launch occupies one card. The
+// record itself is excluded exactly once, by attempt identity, so its
+// own reserve never blocks itself. A valid non-GPU other record does
+// not reserve a GPU; an unparseable other spec fails closed because
+// its GPU reservation cannot be proved absent.
 func gpuReservedByOther(j *journal, r *record, spec jobSpec) bool {
 	if spec.GPUUUID == nil {
 		return false
 	}
 	for _, other := range j.allRecords() {
-		if other == r {
+		if other.Assignment.AttemptID == r.Assignment.AttemptID {
 			continue
 		}
 		var otherSpec jobSpec
-		if json.Unmarshal(other.Assignment.Spec, &otherSpec) != nil || otherSpec.GPUUUID == nil || *otherSpec.GPUUUID == *spec.GPUUUID {
+		if json.Unmarshal(other.Assignment.Spec, &otherSpec) != nil {
+			return true
+		}
+		if otherSpec.GPUUUID != nil && *otherSpec.GPUUUID == *spec.GPUUUID {
 			return true
 		}
 	}
 	return false
 }
 
-func (j *journal) markUnknown(reason string) error {
-	return j.markUnknownRecord(j.state.Current, reason)
-}
 func (j *journal) markUnknownRecord(r *record, reason string) error {
 	if r == nil || r.Runtime == nil {
 		return fmt.Errorf("unknown worker state; reconciliation required")
@@ -360,9 +365,6 @@ func privateOutput(root *os.Root, path string) error {
 	return nil
 }
 
-func (j *journal) jobPreflight(ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
-	return j.jobPreflightRecord(j.state.Current, ctx, options, p, s)
-}
 func (j *journal) jobPreflightRecord(r *record, ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
 	if err := preflight(ctx, p, options.StatePath, options.DockerSocket); err != nil {
 		return err

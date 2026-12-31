@@ -260,11 +260,8 @@ func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error
 		}
 		return fmt.Errorf("invalid assignment spec; reconciliation required")
 	}
-	for _, other := range j.allRecords() {
-		var otherSpec jobSpec
-		if json.Unmarshal(other.Assignment.Spec, &otherSpec) != nil || otherSpec.GPUUUID == nil || *otherSpec.GPUUUID == *spec.GPUUUID {
-			return fmt.Errorf("GPU already reserved in another slot; reconciliation required")
-		}
+	if gpuReservedByOther(j, &record{Assignment: *a}, spec) {
+		return fmt.Errorf("GPU already reserved in another slot; reconciliation required")
 	}
 	var r record
 	err := j.read(".done-"+a.AttemptID+".json", &r)

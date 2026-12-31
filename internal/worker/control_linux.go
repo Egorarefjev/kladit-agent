@@ -18,10 +18,6 @@ type exitObservation struct {
 	OOMKilled  bool   `json:"oom_killed"`
 }
 
-func (j *journal) noteStop(reason string) error {
-	return j.noteStopRecord(j.state.Current, reason)
-}
-
 // noteStopAll stops every active record. Used for revocation and
 // permanent sync/control failures, where one slot alone is not enough.
 func (j *journal) noteStopAll(reason string) error {
@@ -38,9 +34,6 @@ func (j *journal) noteStopRecord(r *record, reason string) error {
 	}
 	r.Runtime.DesiredStop = reason
 	return j.save()
-}
-func (j *journal) control(a *connection.JobAssignment, enabled bool) error {
-	return j.controlRecord(j.state.Current, a, enabled)
 }
 func (j *journal) controlRecord(r *record, a *connection.JobAssignment, enabled bool) error {
 	reason := ""
@@ -61,18 +54,13 @@ func (j *journal) controlRecord(r *record, a *connection.JobAssignment, enabled 
 	}
 	return nil
 }
-func (j *journal) stopped() bool {
-	return j.stoppedRecord(j.state.Current)
-}
 func (j *journal) stoppedRecord(r *record) bool {
 	return r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) || r.Runtime.Exit != nil || r.Runtime.Phase == "exited" || r.Runtime.Phase == "stopped_before_start"
 }
 
-// enforce is local: no API request/ACK can delay its deadline or cleanup checks.
-// Only a full ID with matching identity labels and image is ever signalled.
-func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo, allowed bool) error {
-	return j.enforceRecord(j.state.Current, ctx, d, c, allowed)
-}
+// enforceRecord is local: no API request/ACK can delay its deadline or
+// cleanup checks. Only a full ID with matching identity labels and image
+// is ever signalled.
 func (j *journal) enforceRecord(r *record, ctx context.Context, d *dockerClient, c *containerInfo, allowed bool) error {
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
@@ -136,6 +124,11 @@ func (j *journal) enforceRecord(r *record, ctx context.Context, d *dockerClient,
 	if missing || c.State.Status != "running" {
 		return nil
 	} // Missing/ambiguous execution never frees the slot.
+	// Full identity re-check immediately before signalling: never signal
+	// a container whose ID, image or labels do not match this record.
+	if !ownsContainer(r, c) {
+		return j.markUnknownRecord(r, "CONTAINER_IDENTITY_MISMATCH")
+	}
 	if run.TermSentAt == "" {
 		run.TermSentAt = now.UTC().Format(time.RFC3339Nano)
 		if err := j.save(); err != nil {
@@ -159,9 +152,6 @@ func (j *journal) enforceRecord(r *record, ctx context.Context, d *dockerClient,
 
 // advanceExit alone reports durable exit evidence recorded by enforce, including
 // after restart or while offline. Each transition waits for the previous event ACK.
-func (j *journal) advanceExit() (bool, error) {
-	return j.advanceExitRecord(j.state.Current)
-}
 func (j *journal) advanceExitRecord(r *record) (bool, error) {
 	if r == nil || r.Runtime == nil {
 		return false, nil

@@ -20,7 +20,7 @@ func activeFixture(t *testing.T) (*journal, Options, connection.JobAssignment, *
 	j, options, a := runnerFixture(t, "registry.example/jobs@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	options.DockerSocket = socket
 	for i := 0; i < 2; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
+		if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -42,7 +42,7 @@ func poll(t *testing.T, j *journal, d *dockerClient, options Options) {
 	if err := j.completeOutput(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.tick(context.Background(), d, options, nil, false, nil); err != nil {
+	if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,7 +71,7 @@ func TestStopPreservesPendingReportAndFirstReasonAcrossRestart(t *testing.T) {
 	j.state.Current.Acked = false
 	report := j.state.Current.Report
 	a.CancelRequested = true
-	if err := j.control(&a, true); err != nil {
+	if err := j.controlRecord(j.slotRecord(0), &a, true); err != nil {
 		t.Fatal(err)
 	}
 	poll(t, j, d, options)
@@ -126,12 +126,12 @@ func TestPolicyStopIntentSurvivesUnavailableDocker(t *testing.T) {
 	d := newDocker("/missing/docker.sock")
 	defer d.close()
 	poll(t, j, d, options)
-	if j.state.Current.Runtime.DesiredStop != "EXECUTION_DISABLED" || j.stopped() {
+	if j.state.Current.Runtime.DesiredStop != "EXECUTION_DISABLED" || j.stoppedRecord(j.slotRecord(0)) {
 		t.Fatal("lost policy stop or falsely confirmed exit")
 	}
 	// Backend disable remains authoritative even if no assignment is repeated.
 	j.state.Current.Runtime.DesiredStop = ""
-	if err := j.control(nil, false); err != nil {
+	if err := j.controlRecord(j.slotRecord(0), nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if j.state.Current.Runtime.DesiredStop != "EXECUTION_DISABLED" {
@@ -175,7 +175,7 @@ func TestNaturalExitWinsLateCancelAndMissingContainerStaysUnknown(t *testing.T) 
 	f.container.State.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	f.mu.Unlock()
 	a.CancelRequested = true
-	if err := j.control(&a, true); err != nil {
+	if err := j.controlRecord(j.slotRecord(0), &a, true); err != nil {
 		t.Fatal(err)
 	}
 	poll(t, j, d, options)
@@ -195,11 +195,11 @@ func TestNaturalExitWinsLateCancelAndMissingContainerStaysUnknown(t *testing.T) 
 	f.container = nil
 	f.mu.Unlock()
 	a.CancelRequested = true
-	if err := j.control(&a, true); err != nil {
+	if err := j.controlRecord(j.slotRecord(0), &a, true); err != nil {
 		t.Fatal(err)
 	}
 	poll(t, j, d, options)
-	if j.state.Current.Report.Event.State != "unknown" || j.stopped() {
+	if j.state.Current.Report.Event.State != "unknown" || j.stoppedRecord(j.slotRecord(0)) {
 		t.Fatal("absence falsely confirmed stop")
 	}
 }
@@ -307,7 +307,7 @@ func TestDockerNativeStop(t *testing.T) {
 		}
 	})
 	for i := 0; i < 30; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
+		if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 		if j.state.Current.Report.Event.State == "running" {
@@ -328,7 +328,7 @@ func TestDockerNativeStop(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	a.CancelRequested = true
-	if err := j.control(&a, true); err != nil {
+	if err := j.controlRecord(j.slotRecord(0), &a, true); err != nil {
 		t.Fatal(err)
 	}
 	until := time.Now().Add(16 * time.Second)

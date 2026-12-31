@@ -39,9 +39,6 @@ func validSecretSelections(r *record) bool {
 }
 
 // The agent never reads, copies, hashes or serializes secret contents.
-func (j *journal) selectSecrets(options Options, p policy.Worker, spec jobSpec) error {
-	return j.selectSecretsRecord(j.state.Current, options, p, spec)
-}
 func (j *journal) selectSecretsRecord(r *record, options Options, p policy.Worker, spec jobSpec) error {
 	if len(spec.SecretRefs) == 0 {
 		return nil

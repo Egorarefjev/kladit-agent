@@ -86,9 +86,6 @@ func validIntelSelection(r *record) bool {
 	return !intel
 }
 
-func (j *journal) selectIntel(ctx context.Context, s jobSpec) error {
-	return j.selectIntelRecord(j.state.Current, ctx, s)
-}
 func (j *journal) selectIntelRecord(r *record, ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "INTEL-") {
 		return nil

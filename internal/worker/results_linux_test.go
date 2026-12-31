@@ -120,7 +120,7 @@ func TestResultReadsBindHistoryRecheckPolicyAndScopeRejections(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		acknowledge(t, j)
-		if _, err := j.advanceExit(); err != nil {
+		if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 			t.Fatal(err)
 		}
 	}

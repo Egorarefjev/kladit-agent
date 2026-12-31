@@ -125,9 +125,6 @@ func validAMDSelection(r *record) bool {
 	return !amd
 }
 
-func (j *journal) selectAMD(ctx context.Context, s jobSpec) error {
-	return j.selectAMDRecord(j.state.Current, ctx, s)
-}
 func (j *journal) selectAMDRecord(r *record, ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		return nil

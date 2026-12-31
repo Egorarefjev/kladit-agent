@@ -82,7 +82,7 @@ func TestDrainWaitsForTerminalAndLogACKs(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		acknowledge(t, j)
-		if _, err := j.advanceExit(); err != nil {
+		if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,7 +113,7 @@ func TestDrainBlockedTombstoneCannotCertifyCompletion(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		acknowledge(t, j)
-		if _, err := j.advanceExit(); err != nil {
+		if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -246,7 +246,7 @@ func TestDrainStopsRunningAndNeverStartsPreparing(t *testing.T) {
 	if err := j2.setDrainMode(Options{Drain: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j2.tick(context.Background(), d2, opts, &a, true, nil); err != nil {
+	if err := j2.tickRecord(j2.slotRecord(0), context.Background(), d2, opts, &a, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()

@@ -44,7 +44,7 @@ func TestCompletionPersistsOfflineAndReplaysTerminal(t *testing.T) {
 	if err := j.completeOutput(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := j.advanceExit(); err != nil {
+	if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 		t.Fatal(err)
 	}
 	if j.state.Current.Report != pending || j.state.Current.Runtime.Completion == nil {
@@ -59,7 +59,7 @@ func TestCompletionPersistsOfflineAndReplaysTerminal(t *testing.T) {
 	defer func() { j.Close() }()
 	for _, state := range []string{"finalizing", "succeeded"} {
 		acknowledge(t, j)
-		if _, err := j.advanceExit(); err != nil {
+		if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 			t.Fatal(err)
 		}
 		if j.state.Current.Report.Event.State != state {

@@ -116,7 +116,9 @@ Inspect the image cache before create, pin the resolved image ID, and verify con
 image, labels and the effective container resource/security profile before adopting
 an existing container. A cache miss starts one background pull per attempt, generation
 and digest, owned by the supervisor loop on a separate client bounded by min(5 minutes,
-the remaining prepare deadline); ticks, sync and stop observation never block on it. The
+the remaining prepare deadline); ticks, sync and stop observation never block on it. Each
+attempt has its own pending pull, cancel, outcome and completed result: cancelling or
+settling one attempt never cancels or arms another attempt's pull. The
 pull progress stream is parsed line by line with 64 KiB per line and 16 MiB total; an
 explicit image denial inside HTTP 200 fails the attempt as IMAGE_UNAVAILABLE, while an
 empty, broken, oversized or transient stream retries at most twice, after 2s and 8s,
@@ -140,7 +142,11 @@ backend chunk delivery is described below. Bind output has no hard disk quota.
 Assignment persistence precedes `preparing` seq 1. Nonterminal ACK marks that report
 confirmed without discarding the active record. Start additionally requires owner
 permission, the same assignment, a preparing ACK, a fresh start permit, an unexpired
-preparation deadline and a fresh local policy/preflight. Immediately before the
+preparation deadline and a fresh local policy/preflight. The GPU reservation is
+rechecked immediately before start, excluding the attempt's own reserve exactly once;
+a neighbouring attempt reserving the same GPU blocks start, while a different GPU
+does not. Before signalling a container, its full ID, image and identity labels are
+rechecked against the persisted attempt. Immediately before the
 single Docker start call, persist `start_intent`, container ID and a provisional
 local deadline. The observed Docker start timestamp later fixes the runtime deadline.
 
