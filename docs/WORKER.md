@@ -198,14 +198,22 @@ operator before retirement. Deleting history can defeat replay protection.
 sync with `capacity_requested: true`; the worker then attaches the optional capacity
 block to the next suitable idle sync: current policy allows execution, the general
 preflight passed and the Current journal is empty. Values come from the request-time
-policy snapshot and the host: CPU is the policy quota bounded by the available
-processors, memory the policy limit bounded by RAM actually available past the local
-free-memory threshold, timeout the policy maximum. `gpus` lists at most 16 allowlisted
+policy snapshot and the host: CPU is `min(policy quota, available processors in
+millis)` minus the reserved CPU quotas of active attempts, memory is the smaller of
+the policy remainder (limit minus full quotas) and host `MemAvailable` past
+`min_free_memory_bytes` minus the not-yet-consumed quota reserve (the full quota
+when no reliable measurement exists, so current RSS is not subtracted twice),
+timeout the policy maximum. For parallel `sync-v2` the same formula is applied
+fresh to each new issuance from one snapshot of reserves and
+`accounted_attempt_ids`. `gpus` lists at most 16 allowlisted
 NVIDIA/AMD cards that pass the same idle, identity, device, process and ROCm checks the
 runner applies before create and start, plus Intel shared cards that require the
 explicit `allow_intel_shared_gpu` opt-in and pass the runner's Intel resolution; their
 `free_vram_bytes` is always null — never a measured zero — and the block promises no
-exclusivity for them. A failing, busy, duplicated or unverified card is skipped alone
+exclusivity for them. Reserved GPUs are excluded before probing, and different
+render nodes/aliases of one physical device are never reported as separate free
+cards; an ambiguous physical identity reports none of its aliases. A failing, busy,
+duplicated or unverified card is skipped alone
 while CPU and the remaining reliable cards stay; all probes share one deadline inside
 the sync task.
 Unreliable CPU/RAM data or no room inside the 16 KiB request bound skips the whole

@@ -148,12 +148,24 @@ func intelCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmR
 	if !p.AllowIntelSharedGPU || len(ids) == 0 || ctx.Err() != nil {
 		return nil
 	}
+	discovered := inteldrm.Discover(ctx, drmRoot)
+	physicalCount := make(map[string]int, len(discovered))
+	for _, d := range discovered {
+		if d.Physical != "" {
+			physicalCount[d.Physical]++
+		}
+	}
 	var gpus []connection.JobCapacityGPU
-	for _, d := range inteldrm.Discover(ctx, drmRoot) {
+	for _, d := range discovered {
 		if ctx.Err() != nil {
 			break
 		}
 		if !slices.Contains(ids, d.ID) {
+			continue
+		}
+		// Different identities resolving to the same physical device
+		// are ambiguous: report none of them.
+		if d.Physical == "" || physicalCount[d.Physical] != 1 {
 			continue
 		}
 		if _, err := bindIntel(ctx, d, drmRoot, charRoot, "/dev/dri", statNode); err != nil {

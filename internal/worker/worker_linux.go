@@ -24,23 +24,17 @@ type syncResult struct {
 }
 
 // reservedAttempts snapshots active attempts for budget accounting.
-// Specs that fail parseSpec — including values above the safe bound or
-// the policy limits — reserve the full policy limits (fail closed).
+// Every active record is reserved regardless of phase — preparing,
+// start_intent, running, unknown, stopped_before_start/cancel and
+// exited awaiting ACK — until its ACK frees the slot. Specs that
+// fail parseSpec — including values above the safe bound or the
+// policy limits — reserve the full policy limits (fail closed).
+// MemoryUnconsumed stays the full quota: the snapshot has no
+// reliable per-container RSS measurement, so the conservative
+// bound is used and current RSS is not subtracted a second time.
 func reservedAttempts(j *journal, p policy.Worker) []reservedAttempt {
-	var out []reservedAttempt
-	for _, r := range j.allRecords() {
-		spec, err := parseSpec(r.Assignment, p)
-		if err != nil {
-			out = append(out, reservedAttempt{AttemptID: r.Assignment.AttemptID, CPUMillis: p.Limits.CPUMillis, MemoryBytes: p.Limits.MemoryBytes})
-			continue
-		}
-		gpu := ""
-		if spec.GPUUUID != nil {
-			gpu = *spec.GPUUUID
-		}
-		out = append(out, reservedAttempt{AttemptID: r.Assignment.AttemptID, CPUMillis: spec.CPUMillis, MemoryBytes: spec.MemoryBytes, GPU: gpu})
-	}
-	return out
+	reserved, _ := capacitySnapshot(j, p)
+	return reserved
 }
 
 func accountedAttemptIDs(j *journal) []string {
@@ -49,6 +43,28 @@ func accountedAttemptIDs(j *journal) []string {
 		ids = append(ids, r.Assignment.AttemptID)
 	}
 	return ids
+}
+
+// capacitySnapshot derives reserves and accounted IDs from one
+// allRecords() pass, so both describe the same journal revision.
+func capacitySnapshot(j *journal, p policy.Worker) ([]reservedAttempt, []string) {
+	records := j.allRecords()
+	ids := make([]string, 0, len(records))
+	reserved := make([]reservedAttempt, 0, len(records))
+	for _, r := range records {
+		ids = append(ids, r.Assignment.AttemptID)
+		spec, err := parseSpec(r.Assignment, p)
+		if err != nil {
+			reserved = append(reserved, reservedAttempt{AttemptID: r.Assignment.AttemptID, CPUMillis: p.Limits.CPUMillis, MemoryBytes: p.Limits.MemoryBytes, MemoryUnconsumed: p.Limits.MemoryBytes})
+			continue
+		}
+		gpu := ""
+		if spec.GPUUUID != nil {
+			gpu = *spec.GPUUUID
+		}
+		reserved = append(reserved, reservedAttempt{AttemptID: r.Assignment.AttemptID, CPUMillis: spec.CPUMillis, MemoryBytes: spec.MemoryBytes, MemoryUnconsumed: spec.MemoryBytes, GPU: gpu})
+	}
+	return reserved, ids
 }
 
 // Only the supervisor reads the journal. A free slot still requires a successful
@@ -253,11 +269,12 @@ func Run(ctx context.Context, options Options) error {
 				}
 			}
 			rec := j.slotRecord(slot)
+			reserved, accountedIDs := capacitySnapshot(j, p)
 			v2req := connection.JobsRequestV2{
 				Version: 2, WorkerGeneration: j.state.Generation, AgentVersion: options.Version,
 				ExecuteAllowed: allowed && !j.draining(),
 				Capabilities: []string{"jobs.execute.v1", connection.ParallelGPUCapability, connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability},
-				Slot: slot, SlotCount: slotCount, AccountedAttemptIDs: accountedAttemptIDs(j),
+				Slot: slot, SlotCount: slotCount, AccountedAttemptIDs: accountedIDs,
 			}
 			if policyErr == nil && p.AllowIntelSharedGPU {
 				v2req.Capabilities = append(v2req.Capabilities, connection.IntelExecutionCapability)
@@ -272,7 +289,6 @@ func Run(ctx context.Context, options Options) error {
 			sentAllowed = v2req.ExecuteAllowed
 			localPolicy := p
 			isParallel := parallel
-			reserved := reservedAttempts(j, p)
 			var telemetryRecord *record
 			if telemetryEnabled && rec != nil && rec.Runtime != nil && rec.Acked && rec.Report.Event.State == "running" {
 				copy := *rec
