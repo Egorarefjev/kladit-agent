@@ -77,7 +77,7 @@ Parallelism applies only to GPU work in `pinned` and `pool` queues;
 Direct and CPU-only work remains exclusive to the whole server, and steps
 of one group stay sequential. See the `sync-v2` contract in
 `docs/fixtures/parallel-gpu-v2.json`. `worker --check` reports the effective
-local cap after preflight; enabling the field alone does not issue parallel
+`effective_parallel_slots` (clamped to at least 1) after preflight; enabling the field alone does not issue parallel
 work until the backend supports `sync-v2`.
 
 Limits, safe integers, unknown fields, duplicate keys and oversized policy fail closed.
@@ -471,7 +471,10 @@ revocation leave drain incomplete. Interruption returns nonzero and preserves th
 A completed drain is fsynced before successful exit; completed normal restarts stay
 inactive without contacting the API. Only explicit --resume clears a completed latch;
 it refuses requested/incomplete drain, is idempotent after resume, and preserves the
-generation/tombstones/results. Resume does not override local policy or owner disable.
+generation, `slot_count`, tombstones and results. Resume does not override local
+policy or owner disable. Drain completion also requires an idle sync for every
+slot in one pass; a single slot's idle response never certifies the backend
+as idle.
 
 Do not run a second supervisor alongside the service: it cannot acquire the lock.
 To request drain, configure the existing worker unit's ExecStart override and restart
@@ -498,7 +501,8 @@ Root update/uninstall scripts share the binary-directory flock (FD 9), then acqu
 journal .lock on FD 8. The inherited descriptor is checked by the new binary's internal
 `worker --maintenance-check`: root only, expected static kladit-worker UID, private
 0700 state directory, single-link 0600 files, matching lock inode, strict bounded
-journal and completed durable drain with no current attempt. No credentials/network,
+journal, a `slot_count` in `1..16`, and completed durable drain with no current
+attempt. No credentials/network,
 state creation/write or generation reset. The caller retains the same open description
 through replacement/removal; the checker never unlocks it, fencing concurrent resume.
 

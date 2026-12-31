@@ -14,6 +14,42 @@ import (
 	"github.com/Egorarefjev/kladit-agent/internal/connection"
 )
 
+func TestDrainResumePreservesSlotCount(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setDrainMode(Options{Drain: true}); err != nil {
+		t.Fatal(err)
+	}
+	j.logIndexed = true
+	if err := j.finishDrain(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotCount() != 2 || j.state.Drain != "complete" || j.state.Generation != generation {
+		t.Fatalf("completed drain lost slot_count/generation: %+v", j.state)
+	}
+	if err := j.setDrainMode(Options{Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	if j.draining() || j.slotCount() != 2 || j.state.Generation != generation {
+		t.Fatalf("resume changed slot_count/generation: %+v", j.state)
+	}
+}
+
 func TestDrainModePersistsAndGatesResume(t *testing.T) {
 	path := privateDir(t)
 	j, err := openJournal(path)

@@ -53,6 +53,37 @@ func TestMaintenanceLeaseRequiresDurableDrainAndFencesResume(t *testing.T) {
 	}
 }
 
+func TestMaintenanceSlotCountRange(t *testing.T) {
+	for _, count := range []int{2, 17} {
+		path := privateDir(t)
+		j, err := openJournal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.setDrainMode(Options{Drain: true}); err != nil {
+			t.Fatal(err)
+		}
+		j.logIndexed = true
+		if err := j.finishDrain(true); err != nil {
+			t.Fatal(err)
+		}
+		j.state.SlotCount = count
+		if err := j.save(); err != nil {
+			t.Fatal(err)
+		}
+		j.Close()
+		lease, err := os.Open(filepath.Join(path, ".lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = verifyMaintenance(path, lease, uint32(os.Geteuid()))
+		lease.Close()
+		if (err == nil) != (count <= 16) {
+			t.Fatalf("slot_count %d maintenance result wrong: %v", count, err)
+		}
+	}
+}
+
 func TestMaintenanceRejectsWrongLeaseOwnerAndMissingState(t *testing.T) {
 	path := privateDir(t)
 	j, err := openJournal(path)

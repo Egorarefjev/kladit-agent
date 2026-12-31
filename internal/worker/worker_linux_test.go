@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,6 +358,217 @@ func TestSupervisorSyncV2VisitsSlotsSequentially(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("supervisor did not stop")
+	}
+}
+
+func TestSupervisorPolicyReductionKeepsV2AndSlotCount(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 1
+	writeCapacityPolicy(t, profile, p)
+	state := filepath.Join(root, "state")
+	j, err := openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	socket := fakeDocker(t, engineInfo())
+	type observed struct {
+		slot  int
+		count int
+		ready bool
+	}
+	seen := make(chan observed, 10)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request connection.JobsRequestV2
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Version != 2 || request.SlotReady == nil {
+			t.Error("bad sync-v2 request")
+			return
+		}
+		seen <- observed{slot: request.Slot, count: request.SlotCount, ready: *request.SlotReady}
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	var slot1 observed
+	for time.Now().Before(deadline) {
+		select {
+		case got := <-seen:
+			if got.slot == 1 {
+				slot1 = got
+				goto found
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("free slot 1 sync did not arrive")
+		}
+	}
+found:
+	if slot1.count != 2 {
+		t.Fatalf("slot_count renumbered while slot 0 active: %d", slot1.count)
+	}
+	if slot1.ready {
+		t.Fatal("reduced parallel limit advertised slot_ready for free slot")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop")
+	}
+	j, err = openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotCount() != 2 || j.slotRecord(0) == nil {
+		t.Fatalf("policy reduction lost slot_count/record: slot_count=%d", j.slotCount())
+	}
+}
+
+func TestSupervisorSyncV2UnauthorizedStopsAllSlotsPreservingFirstReason(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	state := filepath.Join(root, "state")
+	j, err := openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	for slot, pair := range []struct{ attempt, gpu string }{
+		{"12345678-1234-4234-8234-123456789bbb", "GPU-a"},
+		{"12345678-1234-4234-8234-123456789ccc", "GPU-b"},
+	} {
+		a := gpuAssignmentFixture(generation, pair.attempt, pair.gpu)
+		if err := j.acceptSlot(slot, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: slot, SlotCount: 2, Assignment: &a}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j.slotRecord(0).Runtime.DesiredStop = "CANCEL_REQUESTED"
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, socket, _ := fakeRunnerDocker(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithTimeout(context.Background(), 10 * time.Second)
+	defer cancel()
+	if err := Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"}); err == nil {
+		t.Fatal("401 sync did not fail the supervisor")
+	}
+	j, err = openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotRecord(0).Runtime.DesiredStop != "CANCEL_REQUESTED" {
+		t.Fatalf("addressed first stop overwritten: %+v", j.slotRecord(0).Runtime)
+	}
+	if j.slotRecord(1).Runtime.DesiredStop != "AGENT_REVOKED" {
+		t.Fatalf("401 did not stop other slot: %+v", j.slotRecord(1).Runtime)
+	}
+}
+
+func TestSupervisorDrainRequiresFullV2Pass(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	state := filepath.Join(root, "state")
+	j, err := openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	for slot, pair := range []struct{ attempt, gpu string }{
+		{"12345678-1234-4234-8234-123456789bbb", "GPU-a"},
+		{"12345678-1234-4234-8234-123456789ccc", "GPU-b"},
+	} {
+		a := gpuAssignmentFixture(generation, pair.attempt, pair.gpu)
+		if err := j.acceptSlot(slot, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: slot, SlotCount: 2, Assignment: &a}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, socket, _ := fakeRunnerDocker(t)
+	var slot0Terminal atomic.Bool
+	var slot1AfterSlot0Terminal atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request connection.JobsRequestV2
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Version != 2 {
+			t.Error("bad sync-v2 request")
+			return
+		}
+		if request.Report == nil && request.Slot == 1 && slot0Terminal.Load() {
+			slot1AfterSlot0Terminal.Store(true)
+		}
+		if request.Report != nil && terminalState(request.Report.Event.State) && request.Slot == 0 {
+			slot0Terminal.Store(true)
+		}
+		resp := connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady}
+		if request.Report != nil {
+			resp.ACK = &connection.JobACK{AttemptID: request.Report.AttemptID, Seq: request.Report.Event.Seq}
+		}
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithTimeout(context.Background(), 20 * time.Second)
+	defer cancel()
+	if err := Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test", Drain: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !slot1AfterSlot0Terminal.Load() {
+		t.Fatal("drain completed before slot 1 was synced after slot 0 terminal ACK")
+	}
+	j, err = openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.state.Drain != "complete" || j.anyActive() {
+		t.Fatalf("drain did not complete cleanly: %+v", j.state)
 	}
 }
 
@@ -796,6 +1008,53 @@ func TestAcceptSlotStaleAfterSlotFreed(t *testing.T) {
 	}
 	if j.slotRecord(1) != nil || j.slotRecord(0) == nil || j.slotRecord(0).Report != report0 {
 		t.Fatal("late response reactivated slot 1 or changed slot 0")
+	}
+}
+
+func TestAcceptSlotLateACKAfterReopen(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.emitRecord(j.slotRecord(1), "failed", "PREPARATION_FAILED", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	report0 := j.slotRecord(0).Report
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 2}}); err != nil {
+		t.Fatal("late ACK after reopen was not dropped", err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("replayed completed assignment after reopen was not a no-op", err)
+	}
+	if j.slotRecord(1) != nil || j.slotRecord(0) == nil || j.slotRecord(0).Report != report0 || j.slotCount() != 2 {
+		t.Fatal("late response after reopen reactivated slot 1 or changed slot 0/slot_count")
 	}
 }
 
@@ -1300,6 +1559,83 @@ func TestRunnerParallelBothStart(t *testing.T) {
 	}
 	if f.starts != 2 {
 		t.Fatalf("parallel attempts did not both start: starts=%d", f.starts)
+	}
+}
+
+func TestRunnerRestartTwoContainersNoRestart(t *testing.T) {
+	d, socket, f := fakeRunnerDocker(t)
+	j, options, controls := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	options.DockerSocket = socket
+	for slot, control := range controls {
+		if err := j.tickRecord(j.slotRecord(slot), context.Background(), d, options, &control, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	j, err = openJournal(options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for slot, control := range controls {
+		if err := j.tickRecord(j.slotRecord(slot), context.Background(), d, options, &control, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	starts, creates := f.starts, f.creates
+	f.mu.Unlock()
+	if starts != 2 || creates != 2 {
+		t.Fatalf("restart restarted a container: starts=%d creates=%d", starts, creates)
+	}
+	for slot := range controls {
+		if j.slotRecord(slot).Runtime.Phase != "running" {
+			t.Fatalf("slot %d not running after restart: %+v", slot, j.slotRecord(slot).Runtime)
+		}
+	}
+}
+
+func TestRunnerRestartOneDisappearedUnknownHoldsReserve(t *testing.T) {
+	d, socket, f := fakeRunnerDocker(t)
+	j, options, controls := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	options.DockerSocket = socket
+	for slot, control := range controls {
+		if err := j.tickRecord(j.slotRecord(slot), context.Background(), d, options, &control, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	delete(f.containers, containerName(j.slotRecord(1)))
+	f.mu.Unlock()
+	if err := j.tickRecord(j.slotRecord(1), context.Background(), d, options, &controls[1], true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, &controls[0], true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if j.slotRecord(1).Runtime.Phase != "unknown" {
+		t.Fatalf("disappeared container not unknown: %+v", j.slotRecord(1).Runtime)
+	}
+	if j.slotRecord(0).Runtime.Phase != "running" {
+		t.Fatalf("other slot disturbed by disappeared container: %+v", j.slotRecord(0).Runtime)
+	}
+	f.mu.Lock()
+	starts := f.starts
+	f.mu.Unlock()
+	if starts != 2 {
+		t.Fatalf("disappeared container restarted: starts=%d", starts)
+	}
+	p, err := policy.LoadWorker(options.PolicyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ids := capacitySnapshot(j, p)
+	if len(ids) != 2 {
+		t.Fatalf("unknown attempt lost its reserve: %v", ids)
 	}
 }
 

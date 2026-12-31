@@ -156,7 +156,11 @@ func Run(ctx context.Context, options Options) error {
 				return err
 			}
 			if p.EffectiveMaxParallelGPUJobs() > 1 {
-				_, err = fmt.Fprintf(options.Log, "Parallel GPU jobs locally enabled: max_parallel_gpu_jobs=%d; limits remain a total machine ceiling (not multiplied by cards); issuance requires sync-v2\n", p.EffectiveMaxParallelGPUJobs())
+				eff := effectiveParallelSlots(p)
+				if eff < 1 {
+					eff = 1
+				}
+				_, err = fmt.Fprintf(options.Log, "Parallel GPU jobs locally enabled: effective_parallel_slots=%d; limits remain a total machine ceiling (not multiplied by cards); issuance requires sync-v2\n", eff)
 			}
 			return err
 		}
@@ -215,6 +219,7 @@ func Run(ctx context.Context, options Options) error {
 	v2Unsupported := false
 	notifiedDenied, sentAllowed, failed := false, false, false
 	backendIdle := false
+	drainIdleSeen := map[int]bool{}
 	telemetryEnabled := false
 	capacityRequested := false
 	drainWarning := false
@@ -306,7 +311,7 @@ func Run(ctx context.Context, options Options) error {
 				}
 			}
 		}
-		if !parallel && !v2Unsupported && !j.anyActive() {
+		if !parallel && !v2Unsupported && policyErr == nil && !j.anyActive() {
 			if eff := effectiveParallelSlots(p); eff >= 1 && eff != j.slotCount() {
 				if err = j.setSlotCount(eff); err != nil {
 					return err
@@ -319,10 +324,15 @@ func Run(ctx context.Context, options Options) error {
 				v2Slot = 0
 				v2Pass = true
 				slot = 0
+				backendIdle = false
+				drainIdleSeen = map[int]bool{}
 			}
 			slotCount := j.slotCount()
-			if !j.anyActive() {
+			if !j.anyActive() && policyErr == nil {
 				slotCount = effectiveParallelSlots(p)
+				if slotCount < 1 {
+					slotCount = 1
+				}
 				if err = j.setSlotCount(slotCount); err != nil {
 					return err
 				}
@@ -524,6 +534,8 @@ func Run(ctx context.Context, options Options) error {
 			nextSync = time.Now().Add(5 * time.Second)
 			if result.err != nil {
 				capacityRequested = false
+				backendIdle = false
+				drainIdleSeen = map[int]bool{}
 				v2Pass = false
 				var delivery *connection.JobsError
 				if result.isV2 && errors.As(result.err, &delivery) && delivery.Status == 404 && !j.anyActive() {
@@ -560,6 +572,8 @@ func Run(ctx context.Context, options Options) error {
 				}
 				if err = j.acceptSlot(result.slot, result.v2); err != nil {
 					fatal = err
+					backendIdle = false
+					drainIdleSeen = map[int]bool{}
 					// Fatal accept stops every active record, as for
 					// permanent sync: other slots must not keep
 					// running without ACK delivery.
@@ -571,6 +585,8 @@ func Run(ctx context.Context, options Options) error {
 				}
 				if err = j.controlRecord(j.slotRecord(result.slot), result.v2.Assignment, result.v2.Enabled); err != nil {
 					fatal = err
+					backendIdle = false
+					drainIdleSeen = map[int]bool{}
 					// Fatal control stops every active record, as for
 					// permanent sync: other slots must not keep
 					// running without ACK delivery.
@@ -583,7 +599,19 @@ func Run(ctx context.Context, options Options) error {
 				if rec := j.slotRecord(result.slot); rec != nil {
 					pulls.recheck(rec, allowed, time.Now())
 				}
-				backendIdle = j.draining() && !sentAllowed && !j.anyActive() && result.v2.Assignment == nil
+				if !j.draining() || sentAllowed || j.anyActive() || result.v2.Assignment != nil {
+					backendIdle = false
+					drainIdleSeen = map[int]bool{}
+				} else {
+					drainIdleSeen[result.slot] = true
+					backendIdle = true
+					for slot := 0; slot < j.slotCount(); slot++ {
+						if !drainIdleSeen[slot] {
+							backendIdle = false
+							break
+						}
+					}
+				}
 				for id, expires := range readConsumed {
 					if !time.Now().Before(expires) {
 						delete(readConsumed, id)
@@ -630,6 +658,7 @@ func Run(ctx context.Context, options Options) error {
 			}
 			if err = j.accept(result.response); err != nil {
 				fatal = err
+				backendIdle = false
 				if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
 					return err
 				}
@@ -637,6 +666,7 @@ func Run(ctx context.Context, options Options) error {
 			}
 			if err = j.controlRecord(j.slotRecord(0), result.response.Assignment, result.response.Enabled); err != nil {
 				fatal = err
+				backendIdle = false
 				if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
 					return err
 				}
