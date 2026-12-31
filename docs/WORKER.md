@@ -199,7 +199,15 @@ usual permissions. Preserve the journal and reconcile the generation with the
 operator before retirement. Deleting history can defeat replay protection.
 For `sync-v2`, a late ACK or replayed assignment for an attempt whose terminal
 ACK already freed its slot is a no-op: it does not reactivate the completed
-attempt or stop the attempt now occupying the slot.
+attempt or stop the attempt now occupying the slot. A `sync-v2` HTTP `404`
+with no active reserves is explicit unavailability: the supervisor falls back
+to single-slot `sync` for the rest of that Run, even if a v1 assignment
+later becomes active, and durably resets `slot_count` to `1` only while
+no slot is active. With any active slot it stays on
+`sync-v2` and fails closed; transient `408`/`429`/`503` responses are
+retried, not treated as unavailability. A free parallel slot advertises
+`slot_ready` only when a fresh capacity probe succeeds, so a failed or
+unreliable probe never issues new parallel work.
 
 ## Pool capacity
 

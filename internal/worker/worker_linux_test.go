@@ -942,3 +942,402 @@ func TestSupervisorSyncV2OutagePreservesBothSlots(t *testing.T) {
 		t.Fatal("sync outage created records")
 	}
 }
+
+func TestPrepareV2SlotGatesFreeAllowedAndDraining(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if !j.prepareV2Slot(true, true, false) {
+		t.Fatal("free allowed non-draining slot must be ready")
+	}
+	if j.prepareV2Slot(false, true, false) {
+		t.Fatal("occupied slot must not be ready")
+	}
+	if j.prepareV2Slot(true, false, false) {
+		t.Fatal("denied slot must not be ready")
+	}
+	if j.prepareV2Slot(true, true, true) {
+		t.Fatal("draining slot must not be ready")
+	}
+}
+
+func TestSupervisorSyncV2UnsupportedFallsBackToV1WhenEmpty(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	socket := fakeDocker(t, engineInfo())
+	var v2Calls, v1Calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/jobs/sync-v2":
+			v2Calls.Add(1)
+			w.WriteHeader(404)
+		case "/api/v1/agent/jobs/sync":
+			v1Calls.Add(1)
+			var request connection.JobsRequest
+			if json.NewDecoder(r.Body).Decode(&request) != nil {
+				t.Error("bad v1 request")
+				return
+			}
+			json.NewEncoder(w).Encode(connection.JobsResponse{Version: 1, WorkerGeneration: request.WorkerGeneration})
+		default:
+			t.Error("unexpected sync path")
+		}
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for v1Calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if v2Calls.Load() == 0 || v1Calls.Load() == 0 {
+		t.Fatalf("explicit sync-v2 unavailability did not fall back to v1: v2=%d v1=%d", v2Calls.Load(), v1Calls.Load())
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop after v1 fallback")
+	}
+	j, err := openJournal(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotCount() != 1 {
+		t.Fatalf("fallback did not reset slot_count to 1: %d", j.slotCount())
+	}
+}
+
+func TestSupervisorSyncV2UnsupportedDoesNotFallBackWithActiveSlot(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	state := filepath.Join(root, "state")
+	j, err := openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		j.Close()
+		t.Fatal(err)
+	}
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		j.Close()
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	socket := fakeDocker(t, engineInfo())
+	var v1Calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agent/jobs/sync" {
+			v1Calls.Add(1)
+			json.NewEncoder(w).Encode(connection.JobsResponse{Version: 1, WorkerGeneration: generation})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("active-slot sync-v2 404 did not stop the supervisor")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("active-slot sync-v2 404 did not stop the supervisor")
+	}
+	if v1Calls.Load() != 0 {
+		t.Fatalf("v1 fallback used with an active slot: %d calls", v1Calls.Load())
+	}
+	j, err = openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotRecord(1) == nil || j.slotRecord(1).Assignment.AttemptID != a1.AttemptID {
+		t.Fatal("active slot was lost after sync-v2 404")
+	}
+}
+
+func TestSupervisorSyncV2UnsupportedFallbackPersistsAfterV1Assignment(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	socket := fakeDocker(t, engineInfo())
+	var v2Calls, v1Calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/jobs/sync-v2":
+			v2Calls.Add(1)
+			w.WriteHeader(404)
+		case "/api/v1/agent/jobs/sync":
+			var request connection.JobsRequest
+			if json.NewDecoder(r.Body).Decode(&request) != nil {
+				t.Error("bad v1 request")
+				return
+			}
+			response := connection.JobsResponse{Version: 1, WorkerGeneration: request.WorkerGeneration, Enabled: true}
+			if v1Calls.Add(1) == 1 {
+				assignment := assignmentFixture(request.WorkerGeneration)
+				response.Assignment = &assignment
+			}
+			json.NewEncoder(w).Encode(response)
+		default:
+			t.Error("unexpected sync path")
+		}
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for v1Calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if v2Calls.Load() != 1 || v1Calls.Load() < 2 {
+		t.Fatalf("fallback did not persist after v1 assignment: v2=%d v1=%d", v2Calls.Load(), v1Calls.Load())
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop after persistent v1 fallback")
+	}
+	j, err := openJournal(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotCount() != 1 {
+		t.Fatalf("fallback slot_count not reset to 1: %d", j.slotCount())
+	}
+	if rec := j.slotRecord(0); rec == nil || rec.Assignment.AttemptID != "12345678-1234-4234-8234-123456789bbb" {
+		t.Fatal("v1 assignment lost after fallback")
+	}
+}
+
+func TestSupervisorSyncV2UnsupportedSlotCountNotRestoredAfterPolicyDenial(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	state := filepath.Join(root, "state")
+	j, err := openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setSlotCount(2); err != nil {
+		j.Close()
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	socket := fakeDocker(t, engineInfo())
+	var v2Calls, v1Calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/jobs/sync-v2":
+			v2Calls.Add(1)
+			w.WriteHeader(404)
+		case "/api/v1/agent/jobs/sync":
+			v1Calls.Add(1)
+			var request connection.JobsRequest
+			if json.NewDecoder(r.Body).Decode(&request) != nil {
+				t.Error("bad v1 request")
+				return
+			}
+			json.NewEncoder(w).Encode(connection.JobsResponse{Version: 1, WorkerGeneration: request.WorkerGeneration})
+		default:
+			t.Error("unexpected sync path")
+		}
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for v1Calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if v1Calls.Load() == 0 {
+		t.Fatal("fallback did not reach v1")
+	}
+	deniedBaseline := v1Calls.Load()
+	p.Capabilities["jobs.execute"] = false
+	writeCapacityPolicy(t, profile, p)
+	// Wait for a sync cycle dispatched after the denial was reloaded,
+	// not merely for the initial fallback sync.
+	deadline = time.Now().Add(10 * time.Second)
+	for v1Calls.Load() <= deniedBaseline && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if v1Calls.Load() <= deniedBaseline {
+		t.Fatal("no sync cycle ran after policy denial")
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not stop after policy denial")
+	}
+	if v2Calls.Load() != 1 {
+		t.Fatalf("sync-v2 retried after fallback: %d calls", v2Calls.Load())
+	}
+	j, err = openJournal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotCount() != 1 {
+		t.Fatalf("fallback slot_count restored after policy denial: %d", j.slotCount())
+	}
+}
+
+func TestSupervisorFreeSlotCapacityProbeFailureAdvertisesNotReady(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	socket := fakeDocker(t, engineInfo())
+	oldMemory := hostMemory
+	hostMemory = func() (uint64, uint64, error) { return 0, 0, fmt.Errorf("unavailable") }
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var request connection.JobsRequestV2
+		if json.NewDecoder(r.Body).Decode(&request) != nil {
+			t.Error("bad sync-v2 request")
+			return
+		}
+		if request.SlotReady == nil || *request.SlotReady || request.Capacity != nil {
+			t.Error("capacity probe failure advertised slot_ready or capacity")
+			return
+		}
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	// One complete pass visits both slots; wait for the second request.
+	deadline := time.Now().Add(10 * time.Second)
+	for requests.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if requests.Load() < 2 {
+		t.Fatal("second slot did not arrive after capacity probe failure")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop after capacity probe failure")
+	}
+	hostMemory = oldMemory
+}
+
+func TestRunnerParallelBothStart(t *testing.T) {
+	d, socket, f := fakeRunnerDocker(t)
+	j, options, controls := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	options.DockerSocket = socket
+	for slot, control := range controls {
+		if err := j.tickRecord(j.slotRecord(slot), context.Background(), d, options, &control, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for slot, control := range controls {
+		if f.startsByName[containerName(j.slotRecord(slot))] != 1 {
+			t.Fatalf("slot %d did not start exactly once: startsByName=%v", slot, f.startsByName)
+		}
+		_ = control
+	}
+	if f.starts != 2 {
+		t.Fatalf("parallel attempts did not both start: starts=%d", f.starts)
+	}
+}
+
+func TestRunnerParallelTimeoutBDoesNotCancelPullA(t *testing.T) {
+	d, socket, f := fakeRunnerDocker(t)
+	j, options, controls := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	options.DockerSocket = socket
+	f.mu.Lock()
+	f.imageMissing = true
+	f.pullBlock = true
+	f.mu.Unlock()
+	pulls := newImagePulls([]time.Duration{time.Millisecond})
+	var calls sync.WaitGroup
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := j.tickRecord(j.slotRecord(0), ctx, d, options, &controls[0], true, &pulls); err != nil {
+		t.Fatal(err)
+	}
+	pulls.launch(ctx, d, &calls, time.Now())
+	if !pulls.isActive(controls[0].AttemptID) {
+		t.Fatal("attempt A pull did not start")
+	}
+	expired := controls[1]
+	expired.PrepareDeadlineAt = time.Now().Add(-time.Minute)
+	if err := j.tickRecord(j.slotRecord(1), ctx, d, options, &expired, true, &pulls); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	startedB := f.startsByName[containerName(j.slotRecord(1))]
+	f.mu.Unlock()
+	if startedB != 0 {
+		t.Fatal("expired attempt B started")
+	}
+	if !pulls.isActive(controls[0].AttemptID) {
+		t.Fatal("attempt B timeout cancelled attempt A pull")
+	}
+	if pulls.isActive(controls[1].AttemptID) {
+		t.Fatal("expired attempt B pull became active")
+	}
+}
