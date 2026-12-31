@@ -38,6 +38,16 @@ func (j *journal) slotRecord(slot int) *record {
 	return j.state.Slots[slot]
 }
 
+// journalVersion reports the durable format: 2 only while a non-zero
+// slot is active. Slot 0 remains Current, so an exclusive v1 state
+// stays version 1 and can be finished by the old protocol.
+func (j *journal) journalVersion() int {
+	if len(j.state.Slots) > 0 {
+		return 2
+	}
+	return 1
+}
+
 func (j *journal) setSlotRecord(slot int, r *record) {
 	if slot == 0 {
 		j.state.Current = r

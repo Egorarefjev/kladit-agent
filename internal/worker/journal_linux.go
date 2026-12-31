@@ -74,28 +74,41 @@ func openJournal(path string) (*journal, error) {
 		j.state = journalState{Version: 1, Generation: fmt.Sprintf("%x-%x-%x-%x-%x", generation[:4], generation[4:6], generation[6:8], generation[8:10], generation[10:])}
 		err = j.save()
 	}
-	if err != nil || j.state.Version != 1 || !validDrainState(j.state) || !connection.ValidJobIdentity(j.state.Generation) {
+	if err != nil || (j.state.Version != 1 && j.state.Version != 2) || !validDrainState(j.state) || !connection.ValidJobIdentity(j.state.Generation) {
 		j.Close()
 		return nil, fmt.Errorf("invalid worker journal; reconciliation required")
+	}
+	if j.state.Version == 1 && len(j.state.Slots) > 0 {
+		j.Close()
+		return nil, fmt.Errorf("unknown worker state; reconciliation required")
 	}
 	if j.state.Current != nil && !validRecord(j.state.Current, j.state.Generation) {
 		j.Close()
 		return nil, fmt.Errorf("unknown worker state; reconciliation required")
 	}
 	seenAttempts := map[string]bool{}
+	seenGPUs := map[string]bool{}
 	for _, r := range j.allRecords() {
 		if seenAttempts[r.Assignment.AttemptID] || !validRecord(r, j.state.Generation) {
 			j.Close()
 			return nil, fmt.Errorf("unknown worker state; reconciliation required")
 		}
 		seenAttempts[r.Assignment.AttemptID] = true
+		var spec jobSpec
+		if json.Unmarshal(r.Assignment.Spec, &spec) == nil && spec.GPUUUID != nil {
+			if seenGPUs[*spec.GPUUUID] {
+				j.Close()
+				return nil, fmt.Errorf("unknown worker state; reconciliation required")
+			}
+			seenGPUs[*spec.GPUUUID] = true
+		}
 	}
 	if j.state.SlotCount != 0 && !connection.ValidSlotRange(0, j.state.SlotCount) {
 		j.Close()
 		return nil, fmt.Errorf("unknown worker state; reconciliation required")
 	}
-	for slot := range j.state.Slots {
-		if slot == 0 || slot >= j.slotCount() {
+	for slot, r := range j.state.Slots {
+		if r == nil || slot < 1 || slot >= j.slotCount() {
 			j.Close()
 			return nil, fmt.Errorf("unknown worker state; reconciliation required")
 		}
@@ -174,7 +187,10 @@ func (j *journal) write(name string, value any) error {
 	return dir.Sync()
 }
 
-func (j *journal) save() error  { return j.write("state.json", j.state) }
+func (j *journal) save() error {
+	j.state.Version = j.journalVersion()
+	return j.write("state.json", j.state)
+}
 func (j *journal) Close() error { return errors.Join(j.lock.Close(), j.root.Close()) }
 
 const (

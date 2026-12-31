@@ -57,7 +57,7 @@ func verifyMaintenance(path string, lease *os.File, uid uint32) error {
 		return fmt.Errorf("worker journal busy")
 	}
 	j := &journal{root: root}
-	if j.readOwned("state.json", &j.state, uid) != nil || j.state.Version != 1 || !connection.ValidJobIdentity(j.state.Generation) || !validDrainState(j.state) || j.state.Drain != "complete" {
+	if j.readOwned("state.json", &j.state, uid) != nil || (j.state.Version != 1 && j.state.Version != 2) || !connection.ValidJobIdentity(j.state.Generation) || !validDrainState(j.state) || j.state.Drain != "complete" {
 		return fmt.Errorf("worker requires a completed durable drain")
 	}
 	return nil

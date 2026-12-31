@@ -232,8 +232,10 @@ func Run(ctx context.Context, options Options) error {
 		// are free. The stored slot_count is preserved while active.
 		useV2 := parallel || j.hasNonZeroSlot()
 		if !parallel && !j.anyActive() {
-			if eff := effectiveParallelSlots(p); eff != j.slotCount() {
-				_ = j.setSlotCount(eff)
+			if eff := effectiveParallelSlots(p); eff >= 1 && eff != j.slotCount() {
+				if err = j.setSlotCount(eff); err != nil {
+					return err
+				}
 			}
 		}
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) && useV2 {
@@ -246,7 +248,9 @@ func Run(ctx context.Context, options Options) error {
 			slotCount := j.slotCount()
 			if !j.anyActive() {
 				slotCount = effectiveParallelSlots(p)
-				_ = j.setSlotCount(slotCount)
+				if err = j.setSlotCount(slotCount); err != nil {
+					return err
+				}
 			}
 			rec := j.slotRecord(slot)
 			v2req := connection.JobsRequestV2{

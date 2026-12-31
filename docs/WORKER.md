@@ -160,6 +160,11 @@ file fsync, atomic rename and directory fsync. Each JSON record is capped at 256
 including the bounded wire spec, local bindings, runtime metadata and pending log chunk.
 HTML escaping is disabled for these private JSON files; wire/policy limits are unchanged.
 Missing or corrupt state never creates a new generation.
+Journal `version` 1 stores only the exclusive `Current` slot 0; `version` 2
+is written only while a non-zero slot is active and demotes to 1 when the
+last non-zero slot is freed. An older binary rejects a version-2 journal
+instead of starting from an empty one; maintenance accepts completed drains
+in either version.
 Update/uninstall require completed drain and a retained maintenance lease.
 
 ## Queue readiness

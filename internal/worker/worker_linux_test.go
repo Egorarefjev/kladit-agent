@@ -91,6 +91,274 @@ func TestAcceptSlotParallelDistinctGPUs(t *testing.T) {
 	}
 }
 
+func TestJournalV2ReopenTwoIndependentSlots(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal("slot 0 assignment rejected", err)
+	}
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("slot 1 assignment rejected", err)
+	}
+	if j.state.Version != 2 {
+		t.Fatal("active non-zero slot did not promote journal to version 2")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal("v2 journal did not reopen", err)
+	}
+	defer j.Close()
+	if j.state.Generation != generation || j.state.Version != 2 || j.state.SlotCount != 2 {
+		t.Fatalf("reopened v2 journal lost generation/version/slot_count: %+v", j.state)
+	}
+	if j.slotRecord(0) == nil || j.slotRecord(1) == nil || j.slotRecord(0).Report.Event.Seq != 1 || j.slotRecord(1).Report.Event.Seq != 1 {
+		t.Fatal("reopened slots lost independent reports")
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 1}}); err != nil {
+		t.Fatal("non-terminal ACK for slot 1 rejected", err)
+	}
+	if !j.slotRecord(1).Acked || j.slotRecord(0).Acked {
+		t.Fatal("ACK was not isolated to slot 1")
+	}
+	if err := j.emitRecord(j.slotRecord(1), "failed", "PREPARATION_FAILED", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, ACK: &connection.JobACK{AttemptID: a1.AttemptID, Seq: 2}}); err != nil {
+		t.Fatal("terminal ACK for slot 1 rejected", err)
+	}
+	if j.slotRecord(1) != nil || j.slotRecord(0) == nil {
+		t.Fatal("terminal ACK did not free only slot 1")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal("journal did not reopen after slot 1 freed", err)
+	}
+	defer j.Close()
+	if j.state.Version != 1 || j.slotRecord(0) == nil {
+		t.Fatal("journal did not demote to v1 after last non-zero slot freed")
+	}
+}
+
+func TestJournalV1CurrentOnlyStaysVersion1(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := assignmentFixture(j.state.Generation)
+	if err := j.accept(connection.JobsResponse{Assignment: &a}); err != nil {
+		t.Fatal(err)
+	}
+	if j.state.Version != 1 || len(j.state.Slots) != 0 {
+		t.Fatal("exclusive v1 assignment was not stored as version 1")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal("v1 journal did not reopen", err)
+	}
+	defer j.Close()
+	if j.state.Version != 1 || j.state.Current == nil || len(j.state.Slots) != 0 {
+		t.Fatal("reopened v1 journal lost Current")
+	}
+}
+
+func TestJournalRejectsCorruptVersionAndDuplicates(t *testing.T) {
+	// Unknown version.
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	j.Close()
+	if err := os.WriteFile(filepath.Join(path, "state.json"), []byte(`{"version":3,"generation":"`+generation+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("unknown journal version accepted")
+	}
+	// Version 1 carrying Slots.
+	path = privateDir(t)
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation = j.state.Generation
+	j.Close()
+	if err := os.WriteFile(filepath.Join(path, "state.json"), []byte(`{"version":1,"generation":"`+generation+`","slots":{"1":null}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("version 1 with slots accepted")
+	}
+	// Duplicate attempt between Current and a non-zero slot.
+	path = privateDir(t)
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a1 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal(err)
+	}
+	j.state.Current = j.slotRecord(1)
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("duplicate attempt across slots accepted")
+	}
+	// Duplicate GPU across slots.
+	path = privateDir(t)
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal(err)
+	}
+	dup := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ddd", "GPU-a")
+	j.state.Slots[1] = &record{Assignment: dup, Runtime: &execution{Phase: "preparing"}, Report: connection.JobReport{AttemptID: dup.AttemptID, SpecHash: dup.SpecHash, AssignmentToken: dup.AssignmentToken, Event: connection.JobEvent{Seq: 1, State: "preparing"}}}
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("duplicate GPU across slots accepted")
+	}
+	// Nil slot entry.
+	path = privateDir(t)
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.state.Slots = map[int]*record{1: nil}
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("nil slot entry accepted")
+	}
+	// Negative slot key: a valid record under "-1" must not reopen.
+	path = privateDir(t)
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a1 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal(err)
+	}
+	j.state.Slots[-1] = j.state.Slots[1]
+	delete(j.state.Slots, 1)
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("negative slot key accepted")
+	}
+	// Slot 0 key in Slots: slot 0 belongs to Current, not Slots.
+	path = privateDir(t)
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a2 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 1, SlotCount: 2, Assignment: &a2}); err != nil {
+		t.Fatal(err)
+	}
+	j.state.Slots[0] = j.state.Slots[1]
+	delete(j.state.Slots, 1)
+	if err := j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if _, err := openJournal(path); err == nil {
+		t.Fatal("slot 0 in Slots accepted")
+	}
+}
+
+func TestSupervisorSyncV2VisitsSlotsSequentially(t *testing.T) {
+	root := privateDir(t)
+	profile := filepath.Join(root, "policy.json")
+	p := capacityPolicy(1000, 4096, 100)
+	p.GPUs = []string{"GPU-a", "GPU-b"}
+	p.MaxParallelGPUJobs = 2
+	writeCapacityPolicy(t, profile, p)
+	socket := fakeDocker(t, engineInfo())
+	slots := make(chan int, 10)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request connection.JobsRequestV2
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Version != 2 || request.SlotCount != 2 || request.SlotReady == nil || request.AccountedAttemptIDs == nil {
+			t.Error("bad sync-v2 request")
+			return
+		}
+		slots <- request.Slot
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+	}))
+	defer server.Close()
+	config, token := connectionFixture(t, root, server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{PolicyPath: profile, StatePath: filepath.Join(root, "state"), DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"})
+	}()
+	for _, want := range []int{0, 1} {
+		select {
+		case got := <-slots:
+			if got != want {
+				t.Fatalf("sync-v2 slot order wrong: got %d want %d", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("sync-v2 slot did not arrive")
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop")
+	}
+}
+
 func TestNoteStopAllStopsEveryActiveSlot(t *testing.T) {
 	path := privateDir(t)
 	j, err := openJournal(path)
