@@ -264,11 +264,18 @@ func (c *Client) SyncJobs(ctx context.Context, request JobsRequest) (JobsRespons
 	return result, nil
 }
 
+// validJobReport checks the bounded identifiers and sequence of a report
+// before it is encoded. It mirrors the ACK/assignment bounds used on
+// responses, so an invalid report never reaches the transport.
+func validJobReport(report *JobReport) bool {
+	return report != nil && ValidJobIdentity(report.AttemptID) && jobHash.MatchString(report.SpecHash) && jobToken.MatchString(report.AssignmentToken) && report.Event.Seq >= 1 && report.Event.Seq <= 9007199254740991
+}
+
 // SyncJobsV2 reuses the verified HTTPS transport for sync-v2 only.
 // It never retries, and a report request carries no capacity and
 // must not receive a new assignment.
 func (c *Client) SyncJobsV2(ctx context.Context, request JobsRequestV2) (JobsResponseV2, error) {
-	if request.Version != 2 || !ValidSlotRange(request.Slot, request.SlotCount) || request.SlotReady == nil || !ValidAccountedAttemptIDs(request.AccountedAttemptIDs) || (request.Report != nil && request.Capacity != nil) {
+	if request.Version != 2 || !ValidJobIdentity(request.WorkerGeneration) || !ValidSlotRange(request.Slot, request.SlotCount) || request.SlotReady == nil || !ValidAccountedAttemptIDs(request.AccountedAttemptIDs) || (request.Report != nil && request.Capacity != nil) || (request.Report != nil && !validJobReport(request.Report)) {
 		return JobsResponseV2{}, fmt.Errorf("invalid worker v2 request")
 	}
 	endpoint, err := c.jobsEndpoint("sync-v2")
@@ -317,7 +324,7 @@ func (c *Client) SyncJobsV2(ctx context.Context, request JobsRequestV2) (JobsRes
 	var result JobsResponseV2
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 2 || result.WorkerGeneration != request.WorkerGeneration || result.Slot != request.Slot || result.SlotCount != request.SlotCount || result.SlotReady == nil || len(result.ReadRequests) > 2 || (request.Report != nil && result.Assignment != nil) {
+	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 2 || result.WorkerGeneration != request.WorkerGeneration || result.Slot != request.Slot || result.SlotCount != request.SlotCount || result.SlotReady == nil || len(result.ReadRequests) > 2 || (request.Report != nil && result.Assignment != nil) || (request.Report != nil && result.ACK != nil && (result.ACK.AttemptID != request.Report.AttemptID || result.ACK.Seq != request.Report.Event.Seq)) {
 		return JobsResponseV2{}, fmt.Errorf("invalid worker v2 response")
 	}
 	if result.ACK != nil && (!ValidJobIdentity(result.ACK.AttemptID) || result.ACK.Seq == 0 || result.ACK.Seq > 9007199254740991) {
