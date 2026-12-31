@@ -132,6 +132,59 @@ func TestArchCapability(t *testing.T) {
 	}
 }
 
+func TestJobsV2Protocol(t *testing.T) {
+	ready := true
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/agent/jobs/sync-v2" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer "+testToken {
+			t.Error("wrong sync-v2 destination/authentication")
+			return
+		}
+		var sent JobsRequestV2
+		if json.NewDecoder(r.Body).Decode(&sent) != nil || sent.Version != 2 || sent.Slot != 1 || sent.SlotCount != 2 || sent.SlotReady == nil || !*sent.SlotReady || sent.AccountedAttemptIDs == nil || len(sent.AccountedAttemptIDs) != 1 {
+			t.Error("bad v2 handshake")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(JobsResponseV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 1, SlotCount: 2, SlotReady: &ready})
+	}))
+	defer server.Close()
+	c := trustedClient(t, server)
+	req := JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", ParallelGPUCapability}, ExecuteAllowed: true, Slot: 1, SlotCount: 2, SlotReady: &ready, AccountedAttemptIDs: []string{workerGeneration}}
+	resp, err := c.SyncJobsV2(context.Background(), req)
+	if err != nil || resp.Slot != 1 || resp.SlotCount != 2 || resp.SlotReady == nil || !*resp.SlotReady {
+		t.Fatal("sync-v2 handshake failed", err)
+	}
+	// Invalid requests must be rejected locally before any HTTP call.
+	if _, err = c.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 2, SlotCount: 2, SlotReady: &ready, AccountedAttemptIDs: []string{}}); err == nil {
+		t.Fatal("out-of-range slot accepted")
+	}
+	if _, err = c.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 0, SlotCount: 2, SlotReady: &ready, AccountedAttemptIDs: []string{workerGeneration, workerGeneration}}); err == nil {
+		t.Fatal("duplicate accounted_attempt_ids accepted")
+	}
+	if _, err = c.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 0, SlotCount: 2, SlotReady: &ready, AccountedAttemptIDs: []string{workerGeneration}, Report: &JobReport{AttemptID: workerGeneration, SpecHash: strings.Repeat("a", 64), AssignmentToken: testToken}, Capacity: &JobCapacity{Arch: "amd64", CPUMillis: 1, MemoryBytes: 1, TimeoutSeconds: 1, GPUs: []JobCapacityGPU{}}}); err == nil {
+		t.Fatal("report with capacity accepted")
+	}
+}
+
+func TestJobsV2RejectsMissingSlotReadyAndReportAssignment(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1}`, workerGeneration)
+	}))
+	defer server.Close()
+	c := trustedClient(t, server)
+	ready := false
+	if _, err := c.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 0, SlotCount: 1, SlotReady: &ready, AccountedAttemptIDs: []string{}}); err == nil {
+		t.Fatal("response without slot_ready accepted")
+	}
+	server2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"assignment":{"job_id":%q,"attempt_id":%q,"worker_generation":%q,"spec":{},"spec_hash":%q,"assignment_token":%q,"state":"assigned","acknowledged_seq":0,"prepare_deadline_at":"2099-01-01T00:00:00Z"}}`, workerGeneration, workerGeneration, workerGeneration, workerGeneration, strings.Repeat("a", 64), testToken)
+	}))
+	defer server2.Close()
+	c2 := trustedClient(t, server2)
+	if _, err := c2.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 0, SlotCount: 1, SlotReady: &ready, AccountedAttemptIDs: []string{}, Report: &JobReport{AttemptID: workerGeneration, SpecHash: strings.Repeat("a", 64), AssignmentToken: testToken}}); err == nil {
+		t.Fatal("new assignment in a report request accepted")
+	}
+}
+
 // A connection lost after response headers is still a transient outage, not revocation.
 func TestJobsInterruptedResponseRemainsRetryable(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

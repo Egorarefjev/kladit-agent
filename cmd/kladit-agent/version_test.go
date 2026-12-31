@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,9 @@ func TestLinkedVersionReachesCLIAndTelemetry(t *testing.T) {
 	defer cancel()
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "kladit-agent")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
 	build := exec.CommandContext(ctx, "go", "build", "-ldflags", "-X main.version=1.2.3", "-o", binary, ".")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -35,6 +39,9 @@ func TestLinkedVersionReachesCLIAndTelemetry(t *testing.T) {
 	out, err := exec.CommandContext(ctx, binary, "version").CombinedOutput()
 	if err != nil || string(out) != "kladit-agent 1.2.3\n" {
 		t.Fatalf("linked CLI version: %v %s", err, out)
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("metrics collection requires Linux")
 	}
 	var received bool
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

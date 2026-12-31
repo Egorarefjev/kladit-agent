@@ -41,6 +41,85 @@ func assignmentFixture(generation string) connection.JobAssignment {
 	return a
 }
 
+func gpuAssignmentFixture(generation, attempt, gpu string) connection.JobAssignment {
+	a := connection.JobAssignment{JobID: "12345678-1234-4234-8234-123456789aaa", AttemptID: attempt, WorkerGeneration: generation, Spec: json.RawMessage(`{"argv":["/bin/true"],"network":"none","gpu_uuid":"` + gpu + `","min_vram_bytes":1}`), SpecHash: strings.Repeat("a", 64), AssignmentToken: strings.Repeat("b", 43), State: "assigned", PrepareDeadlineAt: time.Now().Add(10 * time.Minute)}
+	canonical, err := canonicalSpec(a.Spec)
+	if err != nil {
+		panic(err)
+	}
+	a.SpecHash = fmt.Sprintf("%x", sha256.Sum256(canonical))
+	return a
+}
+
+func TestAcceptSlotParallelDistinctGPUs(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	generation := j.state.Generation
+	if err := j.setSlotCount(3); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 3, Assignment: &a0}); err != nil {
+		t.Fatal("slot 0 assignment rejected", err)
+	}
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 3, Assignment: &a1}); err != nil {
+		t.Fatal("slot 1 assignment rejected", err)
+	}
+	if len(j.allRecords()) != 2 {
+		t.Fatal("parallel slots not retained")
+	}
+	// Replay of the same slot returns the persisted record unchanged.
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 3, Assignment: &a0}); err != nil {
+		t.Fatal("replay rejected", err)
+	}
+	// Same GPU in a free slot fails via the GPU reservation check.
+	dup := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ddd", "GPU-a")
+	if err := j.acceptSlot(2, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 2, SlotCount: 3, Assignment: &dup}); err == nil {
+		t.Fatal("duplicate GPU accepted")
+	}
+	if err := j.acceptSlot(2, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 2, SlotCount: 3, Assignment: &a0}); err == nil {
+		t.Fatal("duplicate attempt accepted")
+	}
+	// Slot count may not change while slots are occupied.
+	if err := j.setSlotCount(1); err == nil {
+		t.Fatal("slot count changed while occupied")
+	}
+}
+
+func TestNoteStopAllStopsEveryActiveSlot(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a0 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789bbb", "GPU-a")
+	if err := j.acceptSlot(0, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 0, SlotCount: 2, Assignment: &a0}); err != nil {
+		t.Fatal("slot 0 assignment rejected", err)
+	}
+	a1 := gpuAssignmentFixture(generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("slot 1 assignment rejected", err)
+	}
+	if err := j.noteStopAll("AGENT_REVOKED"); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range j.allRecords() {
+		if rec.Runtime == nil || rec.Runtime.DesiredStop != "AGENT_REVOKED" {
+			t.Fatalf("noteStopAll did not stop every active record: %+v", rec)
+		}
+	}
+}
+
 func TestJournalRestartLockACKAndTombstone(t *testing.T) {
 	path := privateDir(t)
 	j, err := openJournal(path)

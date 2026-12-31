@@ -78,6 +78,91 @@ func TestBuildCapacityUsesPolicyAndHostBounds(t *testing.T) {
 	}
 }
 
+func TestRemainingBudgetNeverMultiplies(t *testing.T) {
+	p := capacityPolicy(1000, 4096, 100)
+	p.MaxParallelGPUJobs = 4
+	cpu, mem, ok := remainingBudget(p, []reservedAttempt{
+		{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024},
+		{AttemptID: "b", CPUMillis: 300, MemoryBytes: 1024},
+		{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024}, // duplicate attempt counted once
+	})
+	if !ok || cpu != 300 || mem != 2048 {
+		t.Fatalf("budget remainder wrong: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	if _, _, ok := remainingBudget(p, []reservedAttempt{{AttemptID: "x", CPUMillis: 1001}}); ok {
+		t.Fatal("over-reserved budget accepted")
+	}
+	// Values above the safe bound must be rejected before accumulation;
+	// otherwise 9007199254740991-r underflows and the sum wraps,
+	// overstating the remainder.
+	for _, bad := range []reservedAttempt{
+		{AttemptID: "huge-cpu", CPUMillis: 9007199254740992},
+		{AttemptID: "huge-cpu", CPUMillis: ^uint64(0)},
+		{AttemptID: "huge-mem", MemoryBytes: 9007199254740992},
+		{AttemptID: "huge-mem", MemoryBytes: ^uint64(0)},
+		{AttemptID: "over-limit-cpu", CPUMillis: 1001, MemoryBytes: 1},
+		{AttemptID: "over-limit-mem", CPUMillis: 1, MemoryBytes: 4097},
+	} {
+		if _, _, ok := remainingBudget(p, []reservedAttempt{bad}); ok {
+			t.Fatalf("reserved value above safe bound/limits accepted: %+v", bad)
+		}
+	}
+	if _, _, ok := remainingBudget(capacityPolicy(9007199254740992, 4096, 100), []reservedAttempt{}); ok {
+		t.Fatal("policy limit above safe bound accepted")
+	}
+	p.GPUs = []string{"GPU-a", "GPU-a", "GPU-b", "bad"}
+	if got := effectiveParallelSlots(p); got != 2 {
+		t.Fatalf("effective slots must cap by unique GPUs, got %d", got)
+	}
+	if got := effectiveParallelSlots(capacityPolicy(1000, 4096, 100)); got != 0 {
+		t.Fatalf("no GPUs must give 0 parallel slots, got %d", got)
+	}
+}
+
+func TestReservedAttemptsFailClosedOnInvalidSpec(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	p := capacityPolicy(1000, 4096, 100)
+	// A raw spec with cpu above the safe bound and policy limit must
+	// not be trusted as a reserve; it reserves the full limits.
+	j.state.Current = &record{Assignment: connection.JobAssignment{
+		AttemptID: "12345678-1234-4234-8234-123456789bbb",
+		Spec:      json.RawMessage(`{"argv":["/bin/true"],"cpu_millis":9007199254740992,"memory_bytes":4096,"network":"none"}`),
+	}}
+	reserved := reservedAttempts(j, p)
+	if len(reserved) != 1 || reserved[0].CPUMillis != p.Limits.CPUMillis || reserved[0].MemoryBytes != p.Limits.MemoryBytes {
+		t.Fatalf("invalid spec did not reserve full limits: %+v", reserved)
+	}
+	if cpu, mem, ok := remainingBudget(p, reserved); !ok || cpu != 0 || mem != 0 {
+		t.Fatalf("full-limit reserve must leave a zero remainder: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	if buildParallelCapacity(context.Background(), p, reserved) != nil {
+		t.Fatal("zero remainder must not produce parallel capacity")
+	}
+}
+
+func TestAcceptRejectsNewV1AssignmentWhenOtherSlotActive(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a1 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("slot 1 assignment rejected", err)
+	}
+	a0 := assignmentFixture(j.state.Generation)
+	if err := j.accept(connection.JobsResponse{Assignment: &a0}); err == nil {
+		t.Fatal("new v1 assignment accepted while slot 1 is active")
+	}
+}
+
 func TestAttachCapacityRespectsRequestBound(t *testing.T) {
 	p := capacityPolicy(500, 4096, 100)
 	request := connection.JobsRequest{Version: 1, WorkerGeneration: "12345678-1234-4234-8234-123456789abc", AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", connection.QueueCapability, connection.QueueIdleCapability, connection.CapacityCapability}, ExecuteAllowed: true, PreflightOK: true}

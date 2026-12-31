@@ -60,6 +60,9 @@ func resourceSourceAllowed(source string, options Options) bool {
 
 // Resolve only local policy paths. The dataset owner must keep paths/content immutable.
 func (j *journal) selectInput(options Options, p policy.Worker, spec jobSpec) error {
+	return j.selectInputRecord(j.state.Current, options, p, spec)
+}
+func (j *journal) selectInputRecord(r *record, options Options, p policy.Worker, spec jobSpec) error {
 	if spec.InputID == nil {
 		return nil
 	}
@@ -77,13 +80,16 @@ func (j *journal) selectInput(options Options, p policy.Worker, spec jobSpec) er
 	defer dir.Close()
 	st := info.Sys().(*syscall.Stat_t)
 	selected := localResource{ID: *spec.InputID, Source: source, Device: uint64(st.Dev), Inode: st.Ino}
-	if old := j.state.Current.Runtime.Input; old != nil {
-		if *old != selected {
+	if r != nil && r.Runtime != nil && r.Runtime.Input != nil {
+		if *r.Runtime.Input != selected {
 			return fmt.Errorf("INPUT_CHANGED")
 		}
 		return nil
 	}
-	j.state.Current.Runtime.Input = &selected
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("INPUT_UNAVAILABLE")
+	}
+	r.Runtime.Input = &selected
 	return nil // The existing journal save persists this before Docker create.
 }
 

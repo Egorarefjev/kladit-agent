@@ -40,6 +40,9 @@ func validSecretSelections(r *record) bool {
 
 // The agent never reads, copies, hashes or serializes secret contents.
 func (j *journal) selectSecrets(options Options, p policy.Worker, spec jobSpec) error {
+	return j.selectSecretsRecord(j.state.Current, options, p, spec)
+}
+func (j *journal) selectSecretsRecord(r *record, options Options, p policy.Worker, spec jobSpec) error {
 	if len(spec.SecretRefs) == 0 {
 		return nil
 	}
@@ -62,12 +65,15 @@ func (j *journal) selectSecrets(options Options, p policy.Worker, spec jobSpec) 
 		}
 		selected = append(selected, secretBinding{localResource: localResource{ID: id, Source: source, Device: uint64(st.Dev), Inode: st.Ino}, Version: resultVersion(info)})
 	}
-	if old := j.state.Current.Runtime.Secrets; len(old) > 0 {
-		if !slices.Equal(old, selected) {
+	if r != nil && r.Runtime != nil && len(r.Runtime.Secrets) > 0 {
+		if !slices.Equal(r.Runtime.Secrets, selected) {
 			return fmt.Errorf("SECRET_CHANGED")
 		}
 		return nil
 	}
-	j.state.Current.Runtime.Secrets = selected
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("SECRET_UNAVAILABLE")
+	}
+	r.Runtime.Secrets = selected
 	return nil // Existing journal save pins all bindings before Docker create.
 }

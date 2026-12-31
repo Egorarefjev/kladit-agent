@@ -71,6 +71,41 @@ func TestWorkerGPUIdentities(t *testing.T) {
 	}
 }
 
+func TestWorkerMaxParallelGPUJobs(t *testing.T) {
+	p, err := parseWorker([]byte(validWorker))
+	if err != nil || p.MaxParallelGPUJobs != 1 || p.EffectiveMaxParallelGPUJobs() != 1 {
+		t.Fatal("absent max_parallel_gpu_jobs must default to 1", err, p.MaxParallelGPUJobs)
+	}
+	for _, want := range []int{1, 2, 16} {
+		raw := strings.Replace(validWorker, `"version":1`, `"max_parallel_gpu_jobs":`+itoa(want)+`,"version":1`, 1)
+		p, err := parseWorker([]byte(raw))
+		if err != nil || p.MaxParallelGPUJobs != want || p.EffectiveMaxParallelGPUJobs() != want {
+			t.Fatal("valid max_parallel_gpu_jobs rejected", want, err)
+		}
+	}
+	for _, raw := range []string{"0", "null", "17", "1.5", `"2"`, "true", "-1"} {
+		input := strings.Replace(validWorker, `"version":1`, `"max_parallel_gpu_jobs":`+raw+`,"version":1`, 1)
+		if _, err := parseWorker([]byte(input)); err == nil {
+			t.Fatal("invalid max_parallel_gpu_jobs accepted", raw)
+		}
+	}
+	if _, err := parseWorker([]byte(strings.Replace(validWorker, `"version":1`, `"max_parallel_gpu_jobs":2,"max_parallel_gpu_jobs":3,"version":1`, 1))); err == nil {
+		t.Fatal("duplicate max_parallel_gpu_jobs accepted")
+	}
+}
+
+func itoa(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	s := ""
+	for v > 0 {
+		s = string(rune('0' + v%10)) + s
+		v /= 10
+	}
+	return s
+}
+
 func TestIntelSharingPolicyDefaultsToDenied(t *testing.T) {
 	for _, field := range []string{"", `,"allow_intel_shared_gpu":false`} {
 		p, err := parseWorker([]byte(strings.TrimSuffix(validWorker, "}") + field + "}"))

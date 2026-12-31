@@ -62,9 +62,23 @@ The separate worker policy is deny-by-default and reloaded before every sync/sta
   "min_free_disk_bytes": 1073741824,
   "min_free_memory_bytes": 67108864,
   "gpus": [],
-  "gpu_idle_memory_bytes": 0
+  "gpu_idle_memory_bytes": 0,
+  "max_parallel_gpu_jobs": 2
 }
 ```
+
+`max_parallel_gpu_jobs` is optional. Absence means `1`; only an integer in
+`1..16` is accepted — explicit `0` and `null` fail closed. It is a local
+owner consent only: the server cannot raise it. Parallel use is capped by
+the number of unique allowlisted physical GPUs and by `limits`, which stay
+per-job limits and a total machine ceiling — never multiplied by the number
+of cards or slots. Each launch occupies one physical GPU exclusively.
+Parallelism applies only to GPU work in `pinned` and `pool` queues;
+Direct and CPU-only work remains exclusive to the whole server, and steps
+of one group stay sequential. See the `sync-v2` contract in
+`docs/fixtures/parallel-gpu-v2.json`. `worker --check` reports the effective
+local cap after preflight; enabling the field alone does not issue parallel
+work until the backend supports `sync-v2`.
 
 Limits, safe integers, unknown fields, duplicate keys and oversized policy fail closed.
 At most 16 unique GPU UUIDs are allowed. Idle GPU memory allowance is local and capped

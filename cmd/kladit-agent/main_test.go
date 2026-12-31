@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,9 @@ func TestSendRequiresLocalPermission(t *testing.T) {
 }
 
 func TestSendRechecksPermission(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("metrics collection requires Linux")
+	}
 	dir := t.TempDir()
 	policyPath := filepath.Join(dir, "policy.json")
 	configPath := filepath.Join(dir, "connection.json")
@@ -61,6 +65,9 @@ func TestSendRechecksPermission(t *testing.T) {
 }
 
 func TestSendExitCodesDistinguishDeliveryFromLocalFailures(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("metrics collection requires Linux")
+	}
 	dir := t.TempDir()
 	policyPath, configPath, tokenPath := filepath.Join(dir, "policy"), filepath.Join(dir, "config"), filepath.Join(dir, "token")
 	for path, content := range map[string]string{

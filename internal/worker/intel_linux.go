@@ -87,6 +87,9 @@ func validIntelSelection(r *record) bool {
 }
 
 func (j *journal) selectIntel(ctx context.Context, s jobSpec) error {
+	return j.selectIntelRecord(j.state.Current, ctx, s)
+}
+func (j *journal) selectIntelRecord(r *record, ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "INTEL-") {
 		return nil
 	}
@@ -94,13 +97,16 @@ func (j *journal) selectIntel(ctx context.Context, s jobSpec) error {
 	if err != nil {
 		return err
 	}
-	if old := j.state.Current.Runtime.Intel; old != nil {
-		if *old != a {
+	if r != nil && r.Runtime != nil && r.Runtime.Intel != nil {
+		if *r.Runtime.Intel != a {
 			return fmt.Errorf("GPU_STATE_UNKNOWN")
 		}
 		return nil
 	}
-	j.state.Current.Runtime.Intel = &a
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	r.Runtime.Intel = &a
 	return j.save()
 }
 

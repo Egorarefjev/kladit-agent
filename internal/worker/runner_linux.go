@@ -57,7 +57,9 @@ func ownsContainer(r *record, c *containerInfo) bool {
 }
 
 func (j *journal) emit(state, reason string, c *containerInfo) error {
-	r := j.state.Current
+	return j.emitRecord(j.state.Current, state, reason, c)
+}
+func (j *journal) emitRecord(r *record, state, reason string, c *containerInfo) error {
 	event := connection.JobEvent{Seq: r.Report.Event.Seq + 1, State: state, Reason: reason}
 	if r.Runtime != nil && r.Runtime.StartedAt != "" {
 		event.ContainerID = r.Runtime.ContainerID
@@ -84,16 +86,18 @@ func (j *journal) emit(state, reason string, c *containerInfo) error {
 // start_intent is a one-way barrier: neither created nor absent containers cross it twice.
 // A nil pulls coordinator disables background image pulls; a cache miss then stays preparing.
 func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool, pulls *imagePulls) error {
-	r := j.state.Current
+	return j.tickRecord(j.state.Current, ctx, d, options, control, enabled, pulls)
+}
+func (j *journal) tickRecord(r *record, ctx context.Context, d *dockerClient, options Options, control *connection.JobAssignment, enabled bool, pulls *imagePulls) error {
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
 	}
 	if j.draining() {
-		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+		if err := j.noteStopRecord(r, "EXECUTION_DISABLED"); err != nil {
 			return err
 		}
 	}
-	if advanced, err := j.advanceExit(); advanced || err != nil {
+	if advanced, err := j.advanceExitRecord(r); advanced || err != nil {
 		return err
 	}
 	relative := filepath.Join("jobs", r.Assignment.JobID, r.Assignment.AttemptID, "output")
@@ -104,35 +108,35 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	}
 	p, policyErr := policy.LoadWorker(options.PolicyPath)
 	if policyErr != nil || !p.ExecuteAllowed() {
-		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+		if err := j.noteStopRecord(r, "EXECUTION_DISABLED"); err != nil {
 			return err
 		}
 	}
 	if run.Input != nil && !inputPolicyAllowed(*run.Input, p) {
-		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+		if err := j.noteStopRecord(r, "EXECUTION_DISABLED"); err != nil {
 			return err
 		}
 	}
 	for _, secret := range run.Secrets {
 		if p.Secrets[secret.ID] != secret.Source {
-			if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+			if err := j.noteStopRecord(r, "EXECUTION_DISABLED"); err != nil {
 				return err
 			}
 		}
 	}
 	if run.Intel != nil && (!intelAllowed(p, run.Intel.ID) || !run.Intel.current(ctx)) {
-		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+		if err := j.noteStopRecord(r, "EXECUTION_DISABLED"); err != nil {
 			return err
 		}
 	}
 	if run.AMD != nil && !run.AMD.current() {
-		if err := j.noteStop("EXECUTION_DISABLED"); err != nil {
+		if err := j.noteStopRecord(r, "EXECUTION_DISABLED"); err != nil {
 			return err
 		}
 	}
 	c, err := d.inspect(ctx, containerName(r))
 	if err == nil && !ownsContainer(r, c) {
-		return j.markUnknown("CONTAINER_IDENTITY_MISMATCH")
+		return j.markUnknownRecord(r, "CONTAINER_IDENTITY_MISMATCH")
 	}
 	missing := false
 	if e, ok := err.(*dockerError); ok && e.status == 404 {
@@ -140,40 +144,40 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	} else if err != nil {
 		return nil
 	}
-	if err := j.enforce(ctx, d, c, policyErr == nil && p.ExecuteAllowed()); err != nil {
+	if err := j.enforceRecord(r, ctx, d, c, policyErr == nil && p.ExecuteAllowed()); err != nil {
 		return err
 	}
-	if advanced, err := j.advanceExit(); advanced || err != nil {
+	if advanced, err := j.advanceExitRecord(r); advanced || err != nil {
 		return err
 	}
 	if run.Phase == "unknown" {
 		if r.Acked && r.Report.Event.State != "unknown" {
-			return j.emit("unknown", run.UnknownReason, nil)
+			return j.emitRecord(r, "unknown", run.UnknownReason, nil)
 		}
 		return nil
 	}
 	if !missing {
 		var spec jobSpec
 		if json.Unmarshal(r.Assignment.Spec, &spec) != nil || len(spec.Argv) == 0 || !matchesProfile(c, buildContainer(r, spec, output)) {
-			return j.markUnknown("CONTAINER_PROFILE_MISMATCH")
+			return j.markUnknownRecord(r, "CONTAINER_PROFILE_MISMATCH")
 		}
 		if run.Phase == "preparing" && c.State.Status != "created" {
-			return j.markUnknown("UNEXPECTED_CONTAINER_START")
+			return j.markUnknownRecord(r, "UNEXPECTED_CONTAINER_START")
 		}
 	}
 	if run.Phase != "preparing" {
 		if missing || c.State.Status == "created" {
-			return j.markUnknown("START_OUTCOME_UNKNOWN")
+			return j.markUnknownRecord(r, "START_OUTCOME_UNKNOWN")
 		}
 		if c.State.Status != "running" && c.State.Status != "exited" {
-			return j.markUnknown("CONTAINER_STATE_UNKNOWN")
+			return j.markUnknownRecord(r, "CONTAINER_STATE_UNKNOWN")
 		}
 		started, parseErr := time.Parse(time.RFC3339Nano, c.State.StartedAt)
 		if parseErr != nil || started.IsZero() {
-			return j.markUnknown("START_OUTCOME_UNKNOWN")
+			return j.markUnknownRecord(r, "START_OUTCOME_UNKNOWN")
 		}
 		if run.StartedAt != "" && run.StartedAt != c.State.StartedAt {
-			return j.markUnknown("CONTAINER_START_CHANGED")
+			return j.markUnknownRecord(r, "CONTAINER_START_CHANGED")
 		}
 		if run.ContainerID == "" {
 			run.ContainerID = c.ID
@@ -185,7 +189,7 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			run.StartedAt = c.State.StartedAt
 			run.Deadline = started.Add(time.Duration(run.TimeoutSeconds) * time.Second).UTC().Format(time.RFC3339Nano)
 			run.Phase = "running"
-			return j.emit("running", "", nil)
+			return j.emitRecord(r, "running", "", nil)
 		}
 		return nil
 	}
@@ -200,39 +204,42 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	}
 	spec, err := parseSpec(r.Assignment, p)
 	if err != nil {
-		return j.emit("failed", err.Error(), nil)
+		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
-	if err = j.selectIntel(ctx, spec); err != nil {
-		return j.emit("failed", "GPU_STATE_UNKNOWN", nil)
+	if gpuReservedByOther(j, r, spec) {
+		return j.emitRecord(r, "failed", "GPU_NOT_ALLOWED", nil)
 	}
-	if err = j.selectAMD(ctx, spec); err != nil {
-		return j.emit("failed", "GPU_STATE_UNKNOWN", nil)
+	if err = j.selectIntelRecord(r, ctx, spec); err != nil {
+		return j.emitRecord(r, "failed", "GPU_STATE_UNKNOWN", nil)
 	}
-	if err = j.selectInput(options, p, spec); err != nil {
-		return j.emit("failed", err.Error(), nil)
+	if err = j.selectAMDRecord(r, ctx, spec); err != nil {
+		return j.emitRecord(r, "failed", "GPU_STATE_UNKNOWN", nil)
 	}
-	if err = j.selectSecrets(options, p, spec); err != nil {
-		return j.emit("failed", err.Error(), nil)
+	if err = j.selectInputRecord(r, options, p, spec); err != nil {
+		return j.emitRecord(r, "failed", err.Error(), nil)
+	}
+	if err = j.selectSecretsRecord(r, options, p, spec); err != nil {
+		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
 	run.TimeoutSeconds = spec.TimeoutSeconds
-	if err = j.jobPreflight(ctx, options, p, spec); err != nil {
-		return j.emit("failed", err.Error(), nil)
+	if err = j.jobPreflightRecord(r, ctx, options, p, spec); err != nil {
+		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
 	if missing {
 		key := pullKey{attemptID: r.Assignment.AttemptID, generation: r.Assignment.WorkerGeneration, digest: spec.Image}
 		image, err := pulls.prepareImage(ctx, d, key, r.Assignment.PrepareDeadlineAt)
 		if err != nil {
 			if errors.Is(err, errImageProfile) || errors.Is(err, errImageUnavailable) {
-				return j.emit("failed", err.Error(), nil)
+				return j.emitRecord(r, "failed", err.Error(), nil)
 			}
 			return nil
 		}
 		run.ImageID = image.ID
 		if err = j.root.MkdirAll(relative, 0700); err != nil {
-			return j.emit("failed", "OUTPUT_UNAVAILABLE", nil)
+			return j.emitRecord(r, "failed", "OUTPUT_UNAVAILABLE", nil)
 		}
 		if err = privateOutput(j.root, relative); err != nil {
-			return j.emit("failed", "OUTPUT_UNAVAILABLE", nil)
+			return j.emitRecord(r, "failed", "OUTPUT_UNAVAILABLE", nil)
 		}
 		if err = j.save(); err != nil {
 			return err
@@ -246,12 +253,12 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 		}
 		if err = d.request(ctx, http.MethodPost, "/containers/create?name="+containerName(r), config, &created); err != nil {
 			if rejected, ok := err.(*dockerError); ok && rejected.status == 400 {
-				return j.emit("failed", "CONTAINER_PROFILE_REJECTED", nil)
+				return j.emitRecord(r, "failed", "CONTAINER_PROFILE_REJECTED", nil)
 			}
 			return nil
 		}
 		if !containerID.MatchString(created.ID) {
-			return j.markUnknown("CONTAINER_IDENTITY_MISMATCH")
+			return j.markUnknownRecord(r, "CONTAINER_IDENTITY_MISMATCH")
 		}
 		run.ContainerID = created.ID
 		if err = j.save(); err != nil {
@@ -262,14 +269,14 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 			return nil
 		}
 		if !ownsContainer(r, c) {
-			return j.markUnknown("CONTAINER_IDENTITY_MISMATCH")
+			return j.markUnknownRecord(r, "CONTAINER_IDENTITY_MISMATCH")
 		}
 	}
 	if !matchesProfile(c, buildContainer(r, spec, output)) {
-		return j.markUnknown("CONTAINER_PROFILE_MISMATCH")
+		return j.markUnknownRecord(r, "CONTAINER_PROFILE_MISMATCH")
 	}
 	if c.State.Status != "created" {
-		return j.markUnknown("UNEXPECTED_CONTAINER_START")
+		return j.markUnknownRecord(r, "UNEXPECTED_CONTAINER_START")
 	}
 	// Refresh permission/preflight after pulling; never spend an expired start permit.
 	p, err = policy.LoadWorker(options.PolicyPath)
@@ -279,20 +286,20 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	if _, err = parseSpec(r.Assignment, p); err != nil {
 		return nil
 	}
-	if err = j.selectIntel(ctx, spec); err != nil {
-		return j.emit("failed", "GPU_STATE_UNKNOWN", nil)
+	if err = j.selectIntelRecord(r, ctx, spec); err != nil {
+		return j.emitRecord(r, "failed", "GPU_STATE_UNKNOWN", nil)
 	}
-	if err = j.selectAMD(ctx, spec); err != nil {
-		return j.emit("failed", "GPU_STATE_UNKNOWN", nil)
+	if err = j.selectAMDRecord(r, ctx, spec); err != nil {
+		return j.emitRecord(r, "failed", "GPU_STATE_UNKNOWN", nil)
 	}
-	if err = j.selectInput(options, p, spec); err != nil {
-		return j.emit("failed", err.Error(), nil)
+	if err = j.selectInputRecord(r, options, p, spec); err != nil {
+		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
-	if err = j.selectSecrets(options, p, spec); err != nil {
-		return j.emit("failed", err.Error(), nil)
+	if err = j.selectSecretsRecord(r, options, p, spec); err != nil {
+		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
-	if err = j.jobPreflight(ctx, options, p, spec); err != nil {
-		return j.emit("failed", err.Error(), nil)
+	if err = j.jobPreflightRecord(r, ctx, options, p, spec); err != nil {
+		return j.emitRecord(r, "failed", err.Error(), nil)
 	}
 	if time.Now().After(*control.StartPermitExpiresAt) || time.Now().After(control.PrepareDeadlineAt) {
 		return nil
@@ -310,14 +317,37 @@ func (j *journal) tick(ctx context.Context, d *dockerClient, options Options, co
 	return nil
 }
 
+// gpuReservedByOther reports whether another active slot already
+// reserves the same physical GPU. One launch occupies one card.
+func gpuReservedByOther(j *journal, r *record, spec jobSpec) bool {
+	if spec.GPUUUID == nil {
+		return false
+	}
+	for _, other := range j.allRecords() {
+		if other == r {
+			continue
+		}
+		var otherSpec jobSpec
+		if json.Unmarshal(other.Assignment.Spec, &otherSpec) != nil || otherSpec.GPUUUID == nil || *otherSpec.GPUUUID == *spec.GPUUUID {
+			return true
+		}
+	}
+	return false
+}
+
 func (j *journal) markUnknown(reason string) error {
-	r := j.state.Current
+	return j.markUnknownRecord(j.state.Current, reason)
+}
+func (j *journal) markUnknownRecord(r *record, reason string) error {
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("unknown worker state; reconciliation required")
+	}
 	r.Runtime.Phase = "unknown"
 	r.Runtime.UnknownReason = reason
 	if !r.Acked {
 		return j.save()
 	}
-	return j.emit("unknown", reason, nil)
+	return j.emitRecord(r, "unknown", reason, nil)
 }
 func privateOutput(root *os.Root, path string) error {
 	// Every component was created below the anchored private worker directory.
@@ -331,6 +361,9 @@ func privateOutput(root *os.Root, path string) error {
 }
 
 func (j *journal) jobPreflight(ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
+	return j.jobPreflightRecord(j.state.Current, ctx, options, p, s)
+}
+func (j *journal) jobPreflightRecord(r *record, ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
 	if err := preflight(ctx, p, options.StatePath, options.DockerSocket); err != nil {
 		return err
 	}
@@ -343,7 +376,7 @@ func (j *journal) jobPreflight(ctx context.Context, options Options, p policy.Wo
 	}
 	// The container profile uses the journaled node. A fresh query for the same
 	// PCI ID is insufficient if DRM renumbered between selection and preflight.
-	if a := j.state.Current.Runtime.Intel; a != nil && !a.current(ctx) {
+	if r != nil && r.Runtime != nil && r.Runtime.Intel != nil && !r.Runtime.Intel.current(ctx) {
 		return fmt.Errorf("GPU_STATE_UNKNOWN")
 	}
 	return nil

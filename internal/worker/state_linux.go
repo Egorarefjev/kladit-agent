@@ -21,10 +21,100 @@ type record struct {
 }
 
 type journalState struct {
-	Drain      string  `json:"drain,omitempty"`
-	Version    int     `json:"version"`
-	Generation string  `json:"generation"`
-	Current    *record `json:"current"`
+	Drain      string            `json:"drain,omitempty"`
+	Version    int              `json:"version"`
+	Generation string            `json:"generation"`
+	Current    *record          `json:"current,omitempty"`
+	Slots      map[int]*record  `json:"slots,omitempty"`
+	SlotCount  int              `json:"slot_count,omitempty"`
+}
+
+// slotRecord returns the record for a slot. Slot 0 is stored in Current
+// for backward compatibility with existing state files.
+func (j *journal) slotRecord(slot int) *record {
+	if slot == 0 {
+		return j.state.Current
+	}
+	return j.state.Slots[slot]
+}
+
+func (j *journal) setSlotRecord(slot int, r *record) {
+	if slot == 0 {
+		j.state.Current = r
+		return
+	}
+	if j.state.Slots == nil {
+		j.state.Slots = map[int]*record{}
+	}
+	if r == nil {
+		delete(j.state.Slots, slot)
+		return
+	}
+	j.state.Slots[slot] = r
+}
+
+func (j *journal) slotCount() int {
+	if j.state.SlotCount >= 1 && j.state.SlotCount <= 16 {
+		return j.state.SlotCount
+	}
+	return 1
+}
+
+// allRecords returns active records in slot order (0 first).
+func (j *journal) allRecords() []*record {
+	var out []*record
+	if j.state.Current != nil {
+		out = append(out, j.state.Current)
+	}
+	slots := make([]int, 0, len(j.state.Slots))
+	for slot := range j.state.Slots {
+		slots = append(slots, slot)
+	}
+	for i := 0; i < len(slots); i++ {
+		for k := i + 1; k < len(slots); k++ {
+			if slots[k] < slots[i] {
+				slots[i], slots[k] = slots[k], slots[i]
+			}
+		}
+	}
+	for _, slot := range slots {
+		if r := j.state.Slots[slot]; r != nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (j *journal) anyActive() bool { return len(j.allRecords()) > 0 }
+
+// hasNonZeroSlot reports an occupied slot other than Current (slot 0).
+// Such slots must be served through sync-v2, not the exclusive v1 path.
+func (j *journal) hasNonZeroSlot() bool {
+	for _, r := range j.state.Slots {
+		if r != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// recordByAttempt finds an active record by attempt ID.
+func (j *journal) recordByAttempt(id string) *record {
+	for _, r := range j.allRecords() {
+		if r.Assignment.AttemptID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// setSlotCount may only change when every slot is free.
+func (j *journal) setSlotCount(n int) error {
+	if n < 1 || n > 16 || j.anyActive() {
+		return fmt.Errorf("slot count may change only when all slots are free")
+	}
+	j.state.SlotCount = n
+	return j.save()
 }
 
 func (j *journal) accept(response connection.JobsResponse) error {
@@ -49,6 +139,12 @@ func (j *journal) accept(response connection.JobsResponse) error {
 	a := response.Assignment
 	if a == nil {
 		return nil
+	}
+	// A new v1 assignment would be exclusive to the whole server; never
+	// accept one while a non-zero slot is occupied. Current replay
+	// below remains allowed.
+	if j.hasNonZeroSlot() && j.state.Current == nil {
+		return fmt.Errorf("assignment while other slots are active; reconciliation required")
 	}
 	if !connection.ValidJobAssignment(a, j.state.Generation) {
 		return fmt.Errorf("invalid assignment; reconciliation required")
@@ -92,6 +188,103 @@ func (j *journal) accept(response connection.JobsResponse) error {
 	}
 	j.state.Current = &r
 	return j.save() // Persist the report before any subsequent sync can acknowledge receipt.
+}
+
+// acceptSlot handles one v2 response for a specific slot. A lost
+// response replay returns the already persisted record; a changed
+// assignment for the same slot or attempt is rejected.
+func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error {
+	if !connection.ValidSlotRange(slot, j.slotCount()) || response.Slot != slot || response.SlotCount != j.slotCount() {
+		return fmt.Errorf("invalid slot response; reconciliation required")
+	}
+	if response.ACK != nil {
+		r := j.slotRecord(slot)
+		if r == nil || response.ACK.AttemptID != r.Report.AttemptID || response.ACK.Seq != r.Report.Event.Seq {
+			return fmt.Errorf("unexpected worker ACK; reconciliation required")
+		}
+		if terminalState(r.Report.Event.State) {
+			if err := j.write(".done-"+r.Assignment.AttemptID+".json", r); err != nil {
+				return err
+			}
+			j.queueLogs(r.Assignment.AttemptID)
+			j.setSlotRecord(slot, nil)
+		} else {
+			r.Acked = true
+		}
+		if err := j.save(); err != nil {
+			return err
+		}
+	}
+	a := response.Assignment
+	if a == nil {
+		return nil
+	}
+	if !connection.ValidJobAssignment(a, j.state.Generation) {
+		return fmt.Errorf("invalid assignment; reconciliation required")
+	}
+	// No attempt may live in two slots, and no GPU may be used twice.
+	for _, other := range j.allRecords() {
+		if other.Assignment.AttemptID == a.AttemptID {
+			if other != j.slotRecord(slot) {
+				return fmt.Errorf("attempt already active in another slot; reconciliation required")
+			}
+			if !sameAssignment(other.Assignment, *a) {
+				return fmt.Errorf("assignment changed before ACK; reconciliation required")
+			}
+			return nil
+		}
+	}
+	if r := j.slotRecord(slot); r != nil {
+		if !sameAssignment(r.Assignment, *a) {
+			return fmt.Errorf("assignment changed before ACK; reconciliation required")
+		}
+		return nil
+	}
+	var spec jobSpec
+	if json.Unmarshal(a.Spec, &spec) != nil || spec.GPUUUID == nil {
+		// Non-GPU assignments are still exclusive to the whole server
+		// when parallel mode is active; the server must not send them
+		// via sync-v2 for a free slot. Reject to stay fail-closed.
+		if spec.GPUUUID == nil && json.Unmarshal(a.Spec, &spec) == nil {
+			return fmt.Errorf("non-GPU assignment via sync-v2; reconciliation required")
+		}
+		return fmt.Errorf("invalid assignment spec; reconciliation required")
+	}
+	for _, other := range j.allRecords() {
+		var otherSpec jobSpec
+		if json.Unmarshal(other.Assignment.Spec, &otherSpec) != nil || otherSpec.GPUUUID == nil || *otherSpec.GPUUUID == *spec.GPUUUID {
+			return fmt.Errorf("GPU already reserved in another slot; reconciliation required")
+		}
+	}
+	var r record
+	err := j.read(".done-"+a.AttemptID+".json", &r)
+	if err == nil {
+		if !validRecord(&r, j.state.Generation) || !sameAssignment(r.Assignment, *a) {
+			return fmt.Errorf("completed assignment changed; reconciliation required")
+		}
+		j.setSlotRecord(slot, &r)
+		return j.save()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("invalid assignment history; reconciliation required")
+	}
+	if err := j.checkHistoryBound(); err != nil {
+		return err
+	}
+	if a.State != "assigned" || a.AcknowledgedSeq != 0 {
+		return fmt.Errorf("unknown assignment; reconciliation required")
+	}
+	r = record{
+		Assignment: *a,
+		Runtime:    &execution{Phase: "preparing"},
+		Report: connection.JobReport{
+			AttemptID:       a.AttemptID,
+			SpecHash:        a.SpecHash,
+			AssignmentToken: a.AssignmentToken,
+			Event: connection.JobEvent{Seq: 1, State: "preparing"},
+		},
+	}
+	j.setSlotRecord(slot, &r)
+	return j.save()
 }
 
 func terminalState(state string) bool {

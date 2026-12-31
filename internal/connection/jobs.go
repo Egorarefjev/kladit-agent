@@ -124,6 +124,62 @@ type JobsResponse struct {
 	Assignment        *JobAssignment      `json:"assignment"`
 }
 
+// ParallelGPUCapability advertises local opt-in for parallel GPU slots.
+const ParallelGPUCapability = "jobs.parallel_gpu.v1"
+
+// JobsRequestV2 is the separate parallel-GPU sync. It reuses v1 fields
+// and protections, but carries slot identity in every request/response.
+type JobsRequestV2 struct {
+	Capacity             *JobCapacity  `json:"capacity,omitempty"`
+	Telemetry            *JobTelemetry `json:"telemetry,omitempty"`
+	Version              int           `json:"version"`
+	WorkerGeneration     string        `json:"worker_generation"`
+	AgentVersion         string        `json:"agent_version"`
+	Capabilities         []string      `json:"capabilities"`
+	ExecuteAllowed       bool          `json:"execute_allowed"`
+	PreflightOK          bool          `json:"preflight_ok"`
+	Slot                 int           `json:"slot"`
+	SlotCount            int           `json:"slot_count"`
+	SlotReady            *bool        `json:"slot_ready"`
+	AccountedAttemptIDs  []string      `json:"accounted_attempt_ids"`
+	Report               *JobReport    `json:"report,omitempty"`
+}
+
+// JobsResponseV2 mirrors JobsRequestV2 slot fields. At most one report,
+// ACK, or assignment is returned, only for the requested slot.
+type JobsResponseV2 struct {
+	TelemetryEnabled  bool                `json:"telemetry_enabled,omitempty"`
+	CapacityRequested bool                `json:"capacity_requested,omitempty"`
+	ReadRequests      []ResultReadRequest `json:"read_requests,omitempty"`
+	Version           int                 `json:"version"`
+	WorkerGeneration  string              `json:"worker_generation"`
+	Enabled           bool                `json:"enabled"`
+	Slot              int                `json:"slot"`
+	SlotCount         int                `json:"slot_count"`
+	SlotReady         *bool             `json:"slot_ready"`
+	ACK              *JobACK            `json:"ack"`
+	Assignment       *JobAssignment     `json:"assignment"`
+}
+
+func ValidSlotRange(slot, slotCount int) bool {
+	return slotCount >= 1 && slotCount <= 16 && slot >= 0 && slot < slotCount
+}
+
+// ValidAccountedAttemptIDs requires a present, unique, bounded UUID list.
+func ValidAccountedAttemptIDs(ids []string) bool {
+	if ids == nil || len(ids) > 16 {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !ValidJobIdentity(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
 // JobsError contains only a status, never a URL, response body or secret.
 type JobsError struct {
 	Status int
@@ -205,6 +261,71 @@ func (c *Client) SyncJobs(ctx context.Context, request JobsRequest) (JobsRespons
 		return JobsResponse{}, fmt.Errorf("invalid worker assignment")
 	}
 
+	return result, nil
+}
+
+// SyncJobsV2 reuses the verified HTTPS transport for sync-v2 only.
+// It never retries, and a report request carries no capacity and
+// must not receive a new assignment.
+func (c *Client) SyncJobsV2(ctx context.Context, request JobsRequestV2) (JobsResponseV2, error) {
+	if request.Version != 2 || !ValidSlotRange(request.Slot, request.SlotCount) || request.SlotReady == nil || !ValidAccountedAttemptIDs(request.AccountedAttemptIDs) || (request.Report != nil && request.Capacity != nil) {
+		return JobsResponseV2{}, fmt.Errorf("invalid worker v2 request")
+	}
+	endpoint, err := c.jobsEndpoint("sync-v2")
+	if err != nil {
+		return JobsResponseV2{}, err
+	}
+	body, err := json.Marshal(request)
+	if err != nil || len(body) > 16384 {
+		return JobsResponseV2{}, fmt.Errorf("worker request exceeds its bound")
+	}
+	req, err := c.newRequest(ctx, endpoint, bytes.NewReader(body), "application/json")
+	if err != nil {
+		return JobsResponseV2{}, fmt.Errorf("invalid worker request")
+	}
+	response, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return JobsResponseV2{}, ctx.Err()
+		}
+		return JobsResponseV2{}, &JobsError{}
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 1025))
+		code := ""
+		if len(data) <= 1024 && json.Unmarshal(data, &body) == nil && body.Error.Code == "WORKER_BUSY" {
+			code = "WORKER_BUSY"
+		}
+		return JobsResponseV2{}, &JobsError{Status: response.StatusCode, Code: code}
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 32769))
+	if err != nil {
+		if ctx.Err() != nil {
+			return JobsResponseV2{}, ctx.Err()
+		}
+		return JobsResponseV2{}, &JobsError{}
+	}
+	if len(data) > 32768 {
+		return JobsResponseV2{}, fmt.Errorf("invalid worker response size")
+	}
+	var result JobsResponseV2
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 2 || result.WorkerGeneration != request.WorkerGeneration || result.Slot != request.Slot || result.SlotCount != request.SlotCount || result.SlotReady == nil || len(result.ReadRequests) > 2 || (request.Report != nil && result.Assignment != nil) {
+		return JobsResponseV2{}, fmt.Errorf("invalid worker v2 response")
+	}
+	if result.ACK != nil && (!ValidJobIdentity(result.ACK.AttemptID) || result.ACK.Seq == 0 || result.ACK.Seq > 9007199254740991) {
+		return JobsResponseV2{}, fmt.Errorf("invalid worker ACK")
+	}
+	if result.Assignment != nil && !ValidJobAssignment(result.Assignment, request.WorkerGeneration) {
+		return JobsResponseV2{}, fmt.Errorf("invalid worker assignment")
+	}
 	return result, nil
 }
 

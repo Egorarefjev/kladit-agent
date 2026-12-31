@@ -82,6 +82,24 @@ func openJournal(path string) (*journal, error) {
 		j.Close()
 		return nil, fmt.Errorf("unknown worker state; reconciliation required")
 	}
+	seenAttempts := map[string]bool{}
+	for _, r := range j.allRecords() {
+		if seenAttempts[r.Assignment.AttemptID] || !validRecord(r, j.state.Generation) {
+			j.Close()
+			return nil, fmt.Errorf("unknown worker state; reconciliation required")
+		}
+		seenAttempts[r.Assignment.AttemptID] = true
+	}
+	if j.state.SlotCount != 0 && !connection.ValidSlotRange(0, j.state.SlotCount) {
+		j.Close()
+		return nil, fmt.Errorf("unknown worker state; reconciliation required")
+	}
+	for slot := range j.state.Slots {
+		if slot == 0 || slot >= j.slotCount() {
+			j.Close()
+			return nil, fmt.Errorf("unknown worker state; reconciliation required")
+		}
+	}
 	return j, nil
 }
 

@@ -1,0 +1,193 @@
+{
+  "version": 2,
+  "endpoint": "/api/v1/agent/jobs/sync-v2",
+  "capability": "jobs.parallel_gpu.v1",
+  "notes": "Demonstration values only. No real secrets, tokens, or user machines. The same file is kept identical in both repositories; the backend API is the source of the contract.",
+  "cases": [
+    {
+      "name": "free-slot-ready",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1", "jobs.queue.v1", "jobs.capacity.v1"],
+        "execute_allowed": true,
+        "preflight_ok": true,
+        "slot": 0,
+        "slot_count": 2,
+        "slot_ready": true,
+        "accounted_attempt_ids": []
+      },
+      "expected_response": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "enabled": true,
+        "slot": 0,
+        "slot_count": 2,
+        "slot_ready": true,
+        "ack": null,
+        "assignment": null
+      }
+    },
+    {
+      "name": "report-only-no-new-assignment",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1"],
+        "execute_allowed": true,
+        "preflight_ok": false,
+        "slot": 1,
+        "slot_count": 2,
+        "slot_ready": false,
+        "accounted_attempt_ids": ["12345678-1234-4234-8234-123456789def"],
+        "report": {
+          "attempt_id": "12345678-1234-4234-8234-123456789def",
+          "spec_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "assignment_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "event": { "seq": 1, "state": "preparing" }
+        }
+      },
+      "expected_response": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "enabled": true,
+        "slot": 1,
+        "slot_count": 2,
+        "slot_ready": false,
+        "ack": { "attempt_id": "12345678-1234-4234-8234-123456789def", "seq": 1 },
+        "assignment": null
+      }
+    },
+    {
+      "name": "fresh-capacity-is-remainder",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1", "jobs.capacity.v1"],
+        "execute_allowed": true,
+        "preflight_ok": true,
+        "slot": 1,
+        "slot_count": 2,
+        "slot_ready": true,
+        "accounted_attempt_ids": ["12345678-1234-4234-8234-123456789def"],
+        "capacity": {
+          "arch": "amd64",
+          "cpu_millis": 400,
+          "memory_bytes": 536870912,
+          "timeout_seconds": 3600,
+          "gpus": [{ "uuid": "GPU-example-2", "vendor": "nvidia", "free_vram_bytes": 1073741824 }]
+        }
+      },
+      "expected_response": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "enabled": true,
+        "slot": 1,
+        "slot_count": 2,
+        "slot_ready": true,
+        "ack": null,
+        "assignment": null
+      },
+      "notes": "Policy limits were cpu_millis=1000, memory_bytes=1073741824. One accounted reserve of 600/536870912 leaves the remainder 400/536870912, never the full limits multiplied by the number of cards."
+    },
+    {
+      "name": "replay-same-slot-assignment",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1", "jobs.capacity.v1"],
+        "execute_allowed": true,
+        "preflight_ok": true,
+        "slot": 1,
+        "slot_count": 2,
+        "slot_ready": true,
+        "accounted_attempt_ids": ["12345678-1234-4234-8234-123456789aaa"]
+      },
+      "expected_response": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "enabled": true,
+        "slot": 1,
+        "slot_count": 2,
+        "slot_ready": true,
+        "ack": null,
+        "assignment": {
+          "job_id": "12345678-1234-4234-8234-123456789aaa",
+          "attempt_id": "12345678-1234-4234-8234-123456789def",
+          "worker_generation": "12345678-1234-4234-8234-123456789abc",
+          "spec": { "argv": ["/bin/true"], "cpu_millis": 400, "gpu_uuid": "GPU-example-2", "memory_bytes": 536870912, "min_vram_bytes": 1, "network": "none", "timeout_seconds": 3600 },
+          "spec_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "assignment_token": "0123456789012345678901234567890123456789012",
+          "state": "assigned",
+          "acknowledged_seq": 0,
+          "prepare_deadline_at": "2099-01-01T00:00:00Z"
+        }
+      },
+      "notes": "A lost response repeated for the same slot returns the same assignment; the agent must not adopt a different one."
+    },
+    {
+      "name": "slot-count-change-only-after-all-free",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1"],
+        "execute_allowed": true,
+        "preflight_ok": true,
+        "slot": 0,
+        "slot_count": 1,
+        "slot_ready": true,
+        "accounted_attempt_ids": []
+      },
+      "expected_response": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "enabled": true,
+        "slot": 0,
+        "slot_count": 1,
+        "slot_ready": true,
+        "ack": null,
+        "assignment": null
+      },
+      "notes": "slot_count changes from 2 to 1 only after all slots are free; the empty accounted_attempt_ids list proves there are no active reserves."
+    },
+    {
+      "name": "invalid-slot-count",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1"],
+        "execute_allowed": true,
+        "preflight_ok": true,
+        "slot": 0,
+        "slot_count": 17,
+        "slot_ready": true,
+        "accounted_attempt_ids": []
+      },
+      "expected_response": null,
+      "notes": "slot_count above 16 is invalid; the agent rejects the request locally."
+    },
+    {
+      "name": "duplicate-accounted-attempt-ids",
+      "request": {
+        "version": 2,
+        "worker_generation": "12345678-1234-4234-8234-123456789abc",
+        "agent_version": "test",
+        "capabilities": ["jobs.execute.v1", "jobs.parallel_gpu.v1"],
+        "execute_allowed": true,
+        "preflight_ok": true,
+        "slot": 0,
+        "slot_count": 2,
+        "slot_ready": true,
+        "accounted_attempt_ids": ["12345678-1234-4234-8234-123456789def", "12345678-1234-4234-8234-123456789def"]
+      },
+      "expected_response": null,
+      "notes": "accounted_attempt_ids must be unique UUIDs, at most 16."
+    }
+  ]
+}

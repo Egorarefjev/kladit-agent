@@ -126,6 +126,9 @@ func validAMDSelection(r *record) bool {
 }
 
 func (j *journal) selectAMD(ctx context.Context, s jobSpec) error {
+	return j.selectAMDRecord(j.state.Current, ctx, s)
+}
+func (j *journal) selectAMDRecord(r *record, ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		return nil
 	}
@@ -136,13 +139,16 @@ func (j *journal) selectAMD(ctx context.Context, s jobSpec) error {
 	if err != nil {
 		return err
 	}
-	if old := j.state.Current.Runtime.AMD; old != nil {
-		if *old != a {
+	if r != nil && r.Runtime != nil && r.Runtime.AMD != nil {
+		if *r.Runtime.AMD != a {
 			return fmt.Errorf("GPU_STATE_UNKNOWN")
 		}
 		return nil
 	}
-	j.state.Current.Runtime.AMD = &a
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	r.Runtime.AMD = &a
 	return j.save()
 }
 

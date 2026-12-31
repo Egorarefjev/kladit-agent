@@ -3,6 +3,7 @@ package connection
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -46,11 +47,15 @@ func TestLoadToken(t *testing.T) {
 			t.Fatal("invalid token must be rejected without being logged")
 		}
 	}
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadToken(path); err == nil {
-		t.Fatal("world-readable token accepted")
+	if runtime.GOOS != "windows" {
+		// Windows does not report Unix permission bits reliably,
+		// so the 0644 rejection is a Linux-only check.
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadToken(path); err == nil {
+			t.Fatal("world-readable token accepted")
+		}
 	}
 	if _, err := LoadToken(t.TempDir()); err == nil {
 		t.Fatal("directory accepted as token")

@@ -16,14 +16,45 @@ import (
 )
 
 type syncResult struct {
-	response connection.JobsResponse
+	response  connection.JobsResponse
+	v2        connection.JobsResponseV2
+	slot      int
+	isV2     bool
 	err      error
+}
+
+// reservedAttempts snapshots active attempts for budget accounting.
+// Specs that fail parseSpec — including values above the safe bound or
+// the policy limits — reserve the full policy limits (fail closed).
+func reservedAttempts(j *journal, p policy.Worker) []reservedAttempt {
+	var out []reservedAttempt
+	for _, r := range j.allRecords() {
+		spec, err := parseSpec(r.Assignment, p)
+		if err != nil {
+			out = append(out, reservedAttempt{AttemptID: r.Assignment.AttemptID, CPUMillis: p.Limits.CPUMillis, MemoryBytes: p.Limits.MemoryBytes})
+			continue
+		}
+		gpu := ""
+		if spec.GPUUUID != nil {
+			gpu = *spec.GPUUUID
+		}
+		out = append(out, reservedAttempt{AttemptID: r.Assignment.AttemptID, CPUMillis: spec.CPUMillis, MemoryBytes: spec.MemoryBytes, GPU: gpu})
+	}
+	return out
+}
+
+func accountedAttemptIDs(j *journal) []string {
+	ids := make([]string, 0, len(j.allRecords()))
+	for _, r := range j.allRecords() {
+		ids = append(ids, r.Assignment.AttemptID)
+	}
+	return ids
 }
 
 // Only the supervisor reads the journal. A free slot still requires a successful
 // runtime preflight in the outgoing sync task before advertising idle.
 func (j *journal) prepareQueueSync(request *connection.JobsRequest, log io.Writer) bool {
-	if !request.ExecuteAllowed || j.state.Current != nil {
+	if !request.ExecuteAllowed || j.anyActive() {
 		return false
 	}
 	if err := j.checkHistoryBound(); err != nil {
@@ -63,6 +94,12 @@ func Run(ctx context.Context, options Options) error {
 		}
 		if options.Log != nil {
 			_, err := fmt.Fprintln(options.Log, "Worker prerequisites passed; owner permission and per-job checks still required")
+			if err != nil {
+				return err
+			}
+			if p.EffectiveMaxParallelGPUJobs() > 1 {
+				_, err = fmt.Fprintf(options.Log, "Parallel GPU jobs locally enabled: max_parallel_gpu_jobs=%d; limits remain a total machine ceiling (not multiplied by cards); issuance requires sync-v2\n", p.EffectiveMaxParallelGPUJobs())
+			}
 			return err
 		}
 		return nil
@@ -89,8 +126,10 @@ func Run(ctx context.Context, options Options) error {
 		defer client.Close()
 	}
 	if fatal != nil {
-		if err = j.noteStop("CONTROL_REJECTED"); err != nil {
-			return err
+		for _, rec := range j.allRecords() {
+			if err = j.noteStopRecord(rec, "CONTROL_REJECTED"); err != nil {
+				return err
+			}
 		}
 	}
 	log := options.Log
@@ -113,6 +152,7 @@ func Run(ctx context.Context, options Options) error {
 	nextLog := time.Time{}
 	logBackoff := time.Second
 	nextSync := time.Time{}
+	v2Slot, v2Pass := 0, false
 	notifiedDenied, sentAllowed, failed := false, false, false
 	backendIdle := false
 	telemetryEnabled := false
@@ -129,7 +169,12 @@ func Run(ctx context.Context, options Options) error {
 			return err
 		}
 		observeCtx, done := context.WithTimeout(ctx, 2*time.Second)
-		err = j.tick(observeCtx, docker, options, nil, false, &pulls)
+		for _, rec := range j.allRecords() {
+			if err = j.tickRecord(rec, observeCtx, docker, options, nil, false, &pulls); err != nil {
+				done()
+				return err
+			}
+		}
 		done()
 		if err != nil {
 			return err
@@ -137,8 +182,16 @@ func Run(ctx context.Context, options Options) error {
 		if fatal != nil && logCancel != nil {
 			logCancel()
 		}
-		if fatal != nil && j.stopped() {
-			return fatal
+		if fatal != nil {
+			stoppedAll := true
+			for _, rec := range j.allRecords() {
+				if !j.stoppedRecord(rec) {
+					stoppedAll = false
+				}
+			}
+			if stoppedAll {
+				return fatal
+			}
 		}
 		if j.draining() {
 			if j.drainLogBlocked && !drainWarning {
@@ -158,15 +211,101 @@ func Run(ctx context.Context, options Options) error {
 		p, policyErr = policy.LoadWorker(options.PolicyPath)
 		allowed := policyErr == nil && p.ExecuteAllowed()
 		r := j.state.Current
-		pulls.recheck(r, allowed, time.Now())
-		settled := r == nil || (r.Runtime != nil && j.stopped() && r.Runtime.StopReason == "" && r.Acked && r.Report.Event.State == "finalizing")
+		for _, rec := range j.allRecords() {
+			pulls.recheck(rec, allowed, time.Now())
+		}
+		settled := true
+		for _, rec := range j.allRecords() {
+			if !(rec.Runtime != nil && j.stoppedRecord(rec) && rec.Runtime.StopReason == "" && rec.Acked && rec.Report.Event.State == "finalizing") {
+				settled = false
+			}
+		}
 		if !allowed && notifiedDenied && settled {
 			if policyErr != nil {
 				return policyErr
 			}
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
-		if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
+		parallel := policyErr == nil && allowed && !j.draining() && effectiveParallelSlots(p) > 1
+		// Occupied non-zero slots must keep using sync-v2 even if the local
+		// parallel limit was lowered or a GPU was removed, until all slots
+		// are free. The stored slot_count is preserved while active.
+		useV2 := parallel || j.hasNonZeroSlot()
+		if !parallel && !j.anyActive() {
+			if eff := effectiveParallelSlots(p); eff != j.slotCount() {
+				_ = j.setSlotCount(eff)
+			}
+		}
+		if fatal == nil && pending == nil && !time.Now().Before(nextSync) && useV2 {
+			slot := v2Slot
+			if !v2Pass {
+				v2Slot = 0
+				v2Pass = true
+				slot = 0
+			}
+			slotCount := j.slotCount()
+			if !j.anyActive() {
+				slotCount = effectiveParallelSlots(p)
+				_ = j.setSlotCount(slotCount)
+			}
+			rec := j.slotRecord(slot)
+			v2req := connection.JobsRequestV2{
+				Version: 2, WorkerGeneration: j.state.Generation, AgentVersion: options.Version,
+				ExecuteAllowed: allowed && !j.draining(),
+				Capabilities: []string{"jobs.execute.v1", connection.ParallelGPUCapability, connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability},
+				Slot: slot, SlotCount: slotCount, AccountedAttemptIDs: accountedAttemptIDs(j),
+			}
+			if policyErr == nil && p.AllowIntelSharedGPU {
+				v2req.Capabilities = append(v2req.Capabilities, connection.IntelExecutionCapability)
+			}
+			if arch := connection.ArchCapability(runtime.GOARCH); arch != "" {
+				v2req.Capabilities = append(v2req.Capabilities, arch)
+			}
+			if rec != nil && !rec.Acked {
+				report := rec.Report
+				v2req.Report = &report
+			}
+			sentAllowed = v2req.ExecuteAllowed
+			localPolicy := p
+			isParallel := parallel
+			reserved := reservedAttempts(j, p)
+			var telemetryRecord *record
+			if telemetryEnabled && rec != nil && rec.Runtime != nil && rec.Acked && rec.Report.Event.State == "running" {
+				copy := *rec
+				runtime := *rec.Runtime
+				copy.Runtime = &runtime
+				telemetryRecord = &copy
+			}
+			result := make(chan syncResult, 1)
+			pending = result
+			calls.Add(1)
+			go func() {
+				defer calls.Done()
+				if v2req.ExecuteAllowed {
+					v2req.PreflightOK = preflight(ctx, localPolicy, options.StatePath, options.DockerSocket) == nil
+					ready := false
+					// Only current parallel consent may advertise a free
+					// slot or fresh capacity. Occupied slots keep sync-v2
+					// for reports/ACK/cancel, but a lowered limit must
+					// not enable new parallel issuance.
+					if isParallel && rec == nil && v2req.PreflightOK && j.checkHistoryBound() == nil {
+						ready = true
+						if block, ok := probeParallelCapacity(ctx, localPolicy, options.PolicyPath, reserved); ok && block != nil && v2req.Report == nil {
+							attachParallelCapacityBlock(&v2req, block)
+						}
+					}
+					v2req.SlotReady = &ready
+					if telemetryRecord != nil {
+						v2req.Telemetry = collectJobTelemetry(ctx, docker, options, telemetryRecord)
+					}
+				} else {
+					ready := false
+					v2req.SlotReady = &ready
+				}
+				response, err := client.SyncJobsV2(ctx, v2req)
+				result <- syncResult{v2: response, slot: slot, isV2: true, err: err}
+			}()
+		} else if fatal == nil && pending == nil && !time.Now().Before(nextSync) {
 			request := connection.JobsRequest{
 				Version: 1, WorkerGeneration: j.state.Generation, AgentVersion: options.Version,
 				ExecuteAllowed: allowed && !j.draining(),
@@ -223,7 +362,7 @@ func Run(ctx context.Context, options Options) error {
 					}
 				}
 				response, err := client.SyncJobs(ctx, request)
-				result <- syncResult{response, err}
+				result <- syncResult{response: response, err: err}
 			}()
 		}
 		if fatal == nil && allowed && logPending == nil && !time.Now().Before(nextLog) {
@@ -255,7 +394,7 @@ func Run(ctx context.Context, options Options) error {
 			return j.stopResult()
 		case <-ticker.C:
 		case outcome := <-pulls.done:
-			pulls.settle(outcome, j.state.Current, allowed, time.Now())
+			pulls.settle(outcome, j.recordByAttempt(outcome.key.attemptID), allowed, time.Now())
 		case read := <-readPending:
 			delete(readActive, read.id)
 			if read.consumed {
@@ -263,8 +402,10 @@ func Run(ctx context.Context, options Options) error {
 			}
 			if read.err != nil {
 				fatal = read.err
-				if err = j.noteStop("AGENT_REVOKED"); err != nil {
-					return err
+				for _, rec := range j.allRecords() {
+					if err = j.noteStopRecord(rec, "AGENT_REVOKED"); err != nil {
+						return err
+					}
 				}
 			}
 		case result := <-logPending:
@@ -278,7 +419,7 @@ func Run(ctx context.Context, options Options) error {
 					logBackoff = max(logBackoff, rejected.RetryAfter)
 					if rejected.Status == 401 || rejected.Status == 403 {
 						fatal = result.err
-						if err = j.noteStop("AGENT_REVOKED"); err != nil {
+						if err = j.noteStopAll("AGENT_REVOKED"); err != nil {
 							return err
 						}
 					}
@@ -296,6 +437,7 @@ func Run(ctx context.Context, options Options) error {
 			nextSync = time.Now().Add(5 * time.Second)
 			if result.err != nil {
 				capacityRequested = false
+				v2Pass = false
 				var delivery *connection.JobsError
 				if !errors.As(result.err, &delivery) || delivery.Permanent() {
 					fatal = result.err
@@ -303,12 +445,85 @@ func Run(ctx context.Context, options Options) error {
 					if delivery != nil && (delivery.Status == 401 || delivery.Status == 403) {
 						reason = "AGENT_REVOKED"
 					}
-					if err = j.noteStop(reason); err != nil {
+					// Permanent sync errors stop every active record, not
+					// only the slot or Current that happened to be synced.
+					if err = j.noteStopAll(reason); err != nil {
 						return err
 					}
 				} else if !failed {
 					fmt.Fprintln(log, "Worker sync unavailable; preserving local state")
 					failed = true
+				}
+				continue
+			}
+			if result.isV2 {
+				telemetryEnabled = result.v2.TelemetryEnabled
+				capacityRequested = result.v2.CapacityRequested
+				if failed {
+					fmt.Fprintln(log, "Worker sync recovered")
+					failed = false
+				}
+				if err = j.acceptSlot(result.slot, result.v2); err != nil {
+					fatal = err
+					// Fatal accept stops every active record, as for
+					// permanent sync: other slots must not keep
+					// running without ACK delivery.
+					if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
+						return err
+					}
+					v2Pass = false
+					continue
+				}
+				if err = j.controlRecord(j.slotRecord(result.slot), result.v2.Assignment, result.v2.Enabled); err != nil {
+					fatal = err
+					// Fatal control stops every active record, as for
+					// permanent sync: other slots must not keep
+					// running without ACK delivery.
+					if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
+						return err
+					}
+					v2Pass = false
+					continue
+				}
+				if rec := j.slotRecord(result.slot); rec != nil {
+					pulls.recheck(rec, allowed, time.Now())
+				}
+				backendIdle = j.draining() && !sentAllowed && !j.anyActive() && result.v2.Assignment == nil
+				for id, expires := range readConsumed {
+					if !time.Now().Before(expires) {
+						delete(readConsumed, id)
+					}
+				}
+				for _, item := range j.prepareResultReads(result.v2.ReadRequests) {
+					id := item.request.RequestID
+					if j.draining() || readActive[id] || !readConsumed[id].IsZero() || len(readActive) >= 2 {
+						continue
+					}
+					readActive[id] = true
+					calls.Add(1)
+					go func(item resultReadWork) {
+						defer calls.Done()
+						consumed, err := runResultRead(ctx, client, options, j.root, item)
+						readPending <- resultReadDone{item.request.RequestID, item.request.ExpiresAt, consumed, err}
+					}(item)
+				}
+				budget := 2 * time.Second
+				if rec := j.slotRecord(result.slot); rec != nil && rec.Runtime != nil && rec.Runtime.Phase == "preparing" {
+					budget = 30 * time.Second
+				}
+				observeCtx, done := context.WithTimeout(ctx, budget)
+				err = j.tickRecord(j.slotRecord(result.slot), observeCtx, docker, options, result.v2.Assignment, result.v2.Enabled, &pulls)
+				done()
+				if err != nil {
+					return err
+				}
+				pulls.launch(ctx, docker, &calls, time.Now())
+				if result.slot+1 < j.slotCount() {
+					v2Slot = result.slot + 1
+					nextSync = time.Now()
+				} else {
+					v2Pass = false
+					nextSync = time.Now().Add(5 * time.Second)
 				}
 				continue
 			}
@@ -320,21 +535,21 @@ func Run(ctx context.Context, options Options) error {
 			}
 			if err = j.accept(result.response); err != nil {
 				fatal = err
-				if err = j.noteStop("CONTROL_REJECTED"); err != nil {
+				if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
 					return err
 				}
 				continue
 			}
 			if err = j.control(result.response.Assignment, result.response.Enabled); err != nil {
 				fatal = err
-				if err = j.noteStop("CONTROL_REJECTED"); err != nil {
+				if err = j.noteStopAll("CONTROL_REJECTED"); err != nil {
 					return err
 				}
 				continue
 			}
 			// A control cancel/disable/stop must drop an in-flight pull without waiting on its channel.
 			pulls.recheck(j.state.Current, allowed, time.Now())
-			backendIdle = j.draining() && !sentAllowed && j.state.Current == nil && result.response.Assignment == nil
+			backendIdle = j.draining() && !sentAllowed && !j.anyActive() && result.response.Assignment == nil
 			for id, expires := range readConsumed {
 				if !time.Now().Before(expires) {
 					delete(readConsumed, id)
