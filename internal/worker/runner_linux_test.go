@@ -151,7 +151,34 @@ type fakeEngine struct {
 	pullOK          bool
 	pullBody        []byte
 	pullBlock       bool
+	logsEmpty       bool
 	arch            string
+}
+
+// exitContainer simulates a natural container exit with the given exit code.
+func (f *fakeEngine) exitContainer(name string, exitCode int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.containers[name]
+	if !ok {
+		return
+	}
+	c.State.Status = "exited"
+	c.State.Running = false
+	c.State.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	c.State.ExitCode = exitCode
+	c.State.OOMKilled = false
+}
+
+// containerStatus returns the fake container state for name, or "" if absent.
+func (f *fakeEngine) containerStatus(name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.containers[name]
+	if !ok {
+		return ""
+	}
+	return c.State.Status
 }
 
 func containerFixtureFor(name string, config containerConfig) *containerInfo {
@@ -312,6 +339,8 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 				return
 			}
 			w.WriteHeader(204)
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/logs") && f.logsEmpty:
+			w.WriteHeader(200)
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/kill"):
 			signal := r.URL.Query().Get("signal")
 			select {

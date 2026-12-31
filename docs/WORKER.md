@@ -209,6 +209,25 @@ retried, not treated as unavailability. A free parallel slot advertises
 `slot_ready` only when a fresh capacity probe succeeds, so a failed or
 unreliable probe never issues new parallel work.
 
+## Parallel GPU end-to-end verification
+
+The parallel path is verified end-to-end with a real `Run` supervisor, a
+stateful fake `sync-v2` backend, a fake Docker engine, synthetic idle
+`nvidia-smi` rows, and controlled container exits. The test checks that
+two slots run concurrently on distinct physical GPUs, that a candidate
+for an occupied GPU or over the fresh remaining budget is not issued,
+that a late cancel stops only its addressed slot, that restart preserves
+the generation, `slot_count`, and running records without re-starting,
+and that drain requires an idle pass over every slot. Synthetic GPUs and
+fake Docker do not prove behaviour on real NVIDIA/AMD hardware; real
+hardware, Docker, and host reboot/recovery checks remain required before
+production use.
+
+Safe rollback stays drain → `worker --maintenance-check` → update.
+Older binaries reject a version-2 journal instead of starting from an
+empty one, so a downgrade after parallel slots were active requires the
+drained state described above, not a state-file edit.
+
 ## Pool capacity
 
 `jobs.capacity.v1` is advertised in normal mode. The backend may answer a clean idle
