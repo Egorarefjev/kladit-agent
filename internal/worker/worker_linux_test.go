@@ -246,6 +246,7 @@ func TestJournalRejectsCorruptVersionAndDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	dup := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ddd", "GPU-a")
+	j.state.Slots = make(map[int]*record)
 	j.state.Slots[1] = &record{Assignment: dup, Runtime: &execution{Phase: "preparing"}, Report: connection.JobReport{AttemptID: dup.AttemptID, SpecHash: dup.SpecHash, AssignmentToken: dup.AssignmentToken, Event: connection.JobEvent{Seq: 1, State: "preparing"}}}
 	if err := j.save(); err != nil {
 		t.Fatal(err)

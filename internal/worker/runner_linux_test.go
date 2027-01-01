@@ -75,9 +75,10 @@ func runnerFixture(t *testing.T, image string, argv ...string) (*journal, Option
 // distinct attempts on distinct GPUs, ready for preparing ticks.
 func parallelFixture(t *testing.T, image string) (*journal, Options, []connection.JobAssignment) {
 	t.Helper()
+	installSyntheticNVIDIA(t)
 	path := privateDir(t)
 	options := Options{StatePath: path, PolicyPath: filepath.Join(path, "policy.json")}
-	p := policy.Worker{Version: 1, Capabilities: map[string]bool{"jobs.execute": true}, Limits: policy.WorkerLimits{CPUMillis: 1000, MemoryBytes: 1 << 30, TimeoutSeconds: 3600}, MinFreeDiskBytes: 1, MinFreeMemoryBytes: 1, GPUs: []string{"GPU-a", "GPU-b"}, MaxParallelGPUJobs: 2}
+	p := policy.Worker{Version: 1, Capabilities: map[string]bool{"jobs.execute": true}, Limits: policy.WorkerLimits{CPUMillis: 1000, MemoryBytes: 1 << 30, TimeoutSeconds: 3600}, MinFreeDiskBytes: 1, MinFreeMemoryBytes: 1, GPUs: []string{"GPU-a", "GPU-b"}, GPUIdleMemoryBytes: 16 << 20, MaxParallelGPUJobs: 2}
 	data, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +152,6 @@ type fakeEngine struct {
 	pullOK          bool
 	pullBody        []byte
 	pullBlock       bool
-	logsEmpty       bool
 	arch            string
 }
 
@@ -343,7 +343,7 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 				return
 			}
 			w.WriteHeader(204)
-		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/logs") && f.logsEmpty:
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/logs"):
 			w.WriteHeader(200)
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/kill"):
 			signal := r.URL.Query().Get("signal")

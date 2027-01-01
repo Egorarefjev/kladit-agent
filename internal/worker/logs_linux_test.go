@@ -311,6 +311,7 @@ func TestLogsBatchShortLines(t *testing.T) {
 }
 
 func TestLogsTwoAttemptsInterleavedFragments(t *testing.T) {
+	snapshots := map[byte][]byte{}
 	a := logState{}
 	b := logState{Stream: 1}
 	steps := []struct {
@@ -321,7 +322,8 @@ func TestLogsTwoAttemptsInterleavedFragments(t *testing.T) {
 		{&a, 1, "A-out"}, {&b, 2, "B-err"}, {&a, 1, "A-out-2"}, {&b, 2, "B-err-2"},
 	}
 	for _, step := range steps {
-		if err := readLogChunk(bytes.NewReader(logFrame(step.stream, logStamp, []byte(step.data))), step.state, false); err != nil {
+		snapshots[step.stream] = append(snapshots[step.stream], logFrame(step.stream, logStamp, []byte(step.data))...)
+		if err := readLogChunk(bytes.NewReader(snapshots[step.stream]), step.state, false); err != nil {
 			t.Fatal(err)
 		}
 		if step.state.Pending == nil || string(step.state.Pending.Data) != step.data {

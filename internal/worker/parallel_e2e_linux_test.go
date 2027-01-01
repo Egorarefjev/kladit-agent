@@ -389,7 +389,6 @@ func TestParallelRunEndToEnd(t *testing.T) {
 	backend.candidateCPU = cpuOfCandidate(c)
 	assignments := map[int]connection.JobAssignment{0: a, 1: b}
 	_, socket, f := fakeRunnerDocker(t)
-	f.logsEmpty = true
 	installSyntheticNVIDIA(t)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -649,7 +648,6 @@ func TestParallelRunV1OrdinarySingleSlot(t *testing.T) {
 	}))
 	defer server.Close()
 	_, socket, f := fakeRunnerDocker(t)
-	f.logsEmpty = true
 	config, token := connectionFixture(t, root, server)
 	options := Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"}
 	name := "kladit-" + attempt
