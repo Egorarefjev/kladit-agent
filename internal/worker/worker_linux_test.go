@@ -385,7 +385,7 @@ func TestSupervisorPolicyReductionKeepsV2AndSlotCount(t *testing.T) {
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	socket := fakeDocker(t, engineInfo())
+	_, socket, _ := fakeRunnerDocker(t)
 	type observed struct {
 		slot  int
 		count int
@@ -1309,7 +1309,7 @@ func TestSupervisorSyncV2UnsupportedDoesNotFallBackWithActiveSlot(t *testing.T) 
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	socket := fakeDocker(t, engineInfo())
+	_, socket, _ := fakeRunnerDocker(t)
 	var v1Calls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/agent/jobs/sync" {
@@ -1355,7 +1355,7 @@ func TestSupervisorSyncV2UnsupportedFallbackPersistsAfterV1Assignment(t *testing
 	p.GPUs = []string{"GPU-a", "GPU-b"}
 	p.MaxParallelGPUJobs = 2
 	writeCapacityPolicy(t, profile, p)
-	socket := fakeDocker(t, engineInfo())
+	_, socket, _ := fakeRunnerDocker(t)
 	var v2Calls, v1Calls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

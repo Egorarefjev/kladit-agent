@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/Egorarefjev/kladit-agent/internal/connection"
@@ -81,13 +82,7 @@ func (j *journal) allRecords() []*record {
 	for slot := range j.state.Slots {
 		slots = append(slots, slot)
 	}
-	for i := 0; i < len(slots); i++ {
-		for k := i + 1; k < len(slots); k++ {
-			if slots[k] < slots[i] {
-				slots[i], slots[k] = slots[k], slots[i]
-			}
-		}
-	}
+	slices.Sort(slots)
 	for _, slot := range slots {
 		if r := j.state.Slots[slot]; r != nil {
 			out = append(out, r)
@@ -96,7 +91,7 @@ func (j *journal) allRecords() []*record {
 	return out
 }
 
-func (j *journal) anyActive() bool { return len(j.allRecords()) > 0 }
+func (j *journal) anyActive() bool { return j.state.Current != nil || j.hasNonZeroSlot() }
 
 // hasNonZeroSlot reports an occupied slot other than Current (slot 0).
 // Such slots must be served through sync-v2, not the exclusive v1 path.

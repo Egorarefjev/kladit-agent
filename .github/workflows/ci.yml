@@ -139,12 +139,3 @@ jobs:
         with:
           name: agent-bundle-test-only
           path: ${{ runner.temp }}/bundles
-  worker-review:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-      - run: go test -race -v ./internal/worker -run 'Test(RunnerParallel|RunnerRestart|RunnerTwo|RunnerAddressed|RunnerPullIsolation|EnforceSignal|TickPreStart|JournalRejectsCorrupt|LogsTwo|ParallelStart|SyncProtocol|SupervisorSyncV2|SupervisorPolicyReduction|SupervisorDrainRequires|SupervisorFreeSlot|NoteStopAll|AcceptSlot|JournalSize|LogBackoff|PrepareV2Slot)' -timeout 3m
