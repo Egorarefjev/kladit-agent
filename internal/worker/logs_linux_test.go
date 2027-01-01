@@ -367,8 +367,7 @@ func TestLogsTwoAttemptsPendingUploadIsolation(t *testing.T) {
 	j, options, controls := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
 	defer j.Close()
 	for slot, r := range j.allRecords() {
-		r.Logs = &logState{Pending: &connection.JobLogChunk{Seq: 1, Stream: "stdout", Data: []byte{slot + 1}}, Bytes: 1}
-		_ = slot
+		r.Logs = &logState{Pending: &connection.JobLogChunk{Seq: 1, Stream: "stdout", Data: []byte{byte(slot + 1)}}, Bytes: 1}
 	}
 	_ = controls
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

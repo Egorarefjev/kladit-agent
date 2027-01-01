@@ -294,30 +294,7 @@ func Run(ctx context.Context, options Options) error {
 			return fmt.Errorf("capability denied: jobs.execute")
 		}
 		parallel := policyErr == nil && allowed && !j.draining() && effectiveParallelSlots(p) > 1
-		// Any active slot in a multi-slot journal must keep using sync-v2 even if the local
-		// parallel limit was lowered or a GPU was removed, until all slots
-		// are free. The stored slot_count is preserved while active.
-		useV2 := parallel || j.hasNonZeroSlot() || (j.slotCount() > 1 && j.anyActive())
-		if v2Unsupported {
-			// Explicit sync-v2 unavailability: fall back to single-slot v1
-			// for the rest of this Run, even if a v1 assignment later
-			// becomes active. The multi-slot count is durably reset to 1
-			// only while no slot is active; setSlotCount itself also
-			// refuses a change while a slot is occupied.
-			useV2 = false
-			if !j.anyActive() && j.slotCount() != 1 {
-				if err = j.setSlotCount(1); err != nil {
-					return err
-				}
-			}
-		}
-		if !parallel && !v2Unsupported && policyErr == nil && !j.anyActive() {
-			if eff := effectiveParallelSlots(p); eff >= 1 && eff != j.slotCount() {
-				if err = j.setSlotCount(eff); err != nil {
-					return err
-				}
-			}
-		}
+		useV2 := !v2Unsupported && j.useSyncV2(parallel)
 		if fatal == nil && pending == nil && !time.Now().Before(nextSync) && useV2 {
 			slot := v2Slot
 			if !v2Pass {
@@ -328,7 +305,7 @@ func Run(ctx context.Context, options Options) error {
 				drainIdleSeen = map[int]bool{}
 			}
 			slotCount := j.slotCount()
-			if !j.anyActive() && policyErr == nil {
+			if !j.anyActive() && policyErr == nil && !j.draining() && slot == 0 {
 				slotCount = effectiveParallelSlots(p)
 				if slotCount < 1 {
 					slotCount = 1
@@ -358,7 +335,7 @@ func Run(ctx context.Context, options Options) error {
 			sentAllowed = v2req.ExecuteAllowed
 			localPolicy := p
 			draining := j.draining()
-			isParallel := parallel
+			isParallel := parallel && slotCount <= effectiveParallelSlots(p)
 			var telemetryRecord *record
 			if telemetryEnabled && rec != nil && rec.Runtime != nil && rec.Acked && rec.Report.Event.State == "running" {
 				copy := *rec
@@ -538,10 +515,13 @@ func Run(ctx context.Context, options Options) error {
 				drainIdleSeen = map[int]bool{}
 				v2Pass = false
 				var delivery *connection.JobsError
-				if result.isV2 && errors.As(result.err, &delivery) && delivery.Status == 404 && !j.anyActive() {
+				if result.isV2 && errors.As(result.err, &delivery) && delivery.Status == 404 && !j.state.SyncV2 && !j.anyActive() {
 					// Explicit sync-v2 unavailability with no active
 					// reserves: do not stop work, do not retry v2, and
 					// fall back to single-slot v1 on the next pass.
+					if err = j.setSlotCount(1); err != nil {
+						return err
+					}
 					v2Unsupported = true
 					nextSync = time.Now()
 					continue
@@ -564,6 +544,12 @@ func Run(ctx context.Context, options Options) error {
 				continue
 			}
 			if result.isV2 {
+				if !j.state.SyncV2 {
+					j.state.SyncV2 = true
+					if err = j.save(); err != nil {
+						return err
+					}
+				}
 				telemetryEnabled = result.v2.TelemetryEnabled
 				capacityRequested = result.v2.CapacityRequested
 				if failed {

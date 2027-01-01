@@ -21,6 +21,7 @@ type record struct {
 }
 
 type journalState struct {
+	SyncV2     bool            `json:"sync_v2,omitempty"`
 	Drain      string          `json:"drain,omitempty"`
 	Version    int             `json:"version"`
 	Generation string          `json:"generation"`
@@ -118,10 +119,25 @@ func (j *journal) recordByAttempt(id string) *record {
 	return nil
 }
 
+// The API refuses a downgrade after a successful v2 handshake. A live
+// v1 assignment must finish on v1 before we can upgrade this generation.
+func (j *journal) useSyncV2(parallel bool) bool {
+	if j.state.SyncV2 || j.hasNonZeroSlot() {
+		return true
+	}
+	if j.anyActive() {
+		return j.slotCount() > 1
+	}
+	return parallel
+}
+
 // setSlotCount may only change when every slot is free.
 func (j *journal) setSlotCount(n int) error {
 	if n < 1 || n > 16 || j.anyActive() {
 		return fmt.Errorf("slot count may change only when all slots are free")
+	}
+	if j.state.SlotCount == n {
+		return nil
 	}
 	j.state.SlotCount = n
 	return j.save()

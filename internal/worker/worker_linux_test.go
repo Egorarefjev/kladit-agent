@@ -277,7 +277,7 @@ func TestJournalRejectsCorruptVersionAndDuplicates(t *testing.T) {
 	if err := j.setSlotCount(2); err != nil {
 		t.Fatal(err)
 	}
-	a1 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	a1 = gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
 	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +479,7 @@ func TestSupervisorSyncV2UnauthorizedStopsAllSlotsPreservingFirstReason(t *testi
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	d, socket, _ := fakeRunnerDocker(t)
+	_, socket, _ := fakeRunnerDocker(t)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 	}))
@@ -531,7 +531,7 @@ func TestSupervisorDrainRequiresFullV2Pass(t *testing.T) {
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	d, socket, _ := fakeRunnerDocker(t)
+	_, socket, _ := fakeRunnerDocker(t)
 	var slot0Terminal atomic.Bool
 	var slot1AfterSlot0Terminal atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1675,5 +1675,36 @@ func TestRunnerParallelTimeoutBDoesNotCancelPullA(t *testing.T) {
 	}
 	if pulls.isActive(controls[1].AttemptID) {
 		t.Fatal("expired attempt B pull became active")
+	}
+}
+
+func TestSyncProtocolAcrossPolicyChangeAndRestart(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.state.Current = &record{}
+	if j.useSyncV2(true) {
+		t.Fatal("parallel opt-in interrupted an active v1 attempt")
+	}
+	j.state.Current = nil
+	if !j.useSyncV2(true) {
+		t.Fatal("idle worker did not upgrade")
+	}
+	j.state.SyncV2 = true
+	if err := j.setSlotCount(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if !j.useSyncV2(false) {
+		t.Fatal("idle worker attempted a forbidden protocol downgrade")
 	}
 }
