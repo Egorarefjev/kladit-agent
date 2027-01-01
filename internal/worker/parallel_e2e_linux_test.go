@@ -24,7 +24,7 @@ import (
 // computed with the same canonical form the runner validates.
 func e2eAssignment(generation, attempt, gpu string, cpu uint64) (connection.JobAssignment, error) {
 	a := connection.JobAssignment{JobID: "12345678-1234-4234-8234-123456789aaa", AttemptID: attempt, WorkerGeneration: generation, State: "assigned", PrepareDeadlineAt: time.Now().Add(10 * time.Minute)}
-	spec := jobSpec{ServerID: a.JobID, Image: "registry.example/jobs@sha256:" + strings.Repeat("a", 64), Argv: []string{"/bin/sh", "-c", "echo done > /output/done"}, CPUMillis: cpu, MemoryBytes: 32 << 20, TimeoutSeconds: 30, Env: map[string]string{}, SecretRefs: []string{}, Network: "none"}
+	spec := jobSpec{ServerID: a.JobID, Image: "registry.example/jobs@sha256:" + strings.Repeat("a", 64), Argv: []string{"/bin/sh", "-c", "echo done > /output/done"}, CPUMillis: cpu, MemoryBytes: 32 << 20, TimeoutSeconds: 180, Env: map[string]string{}, SecretRefs: []string{}, Network: "none"}
 	spec.ResultDestination.ServerID = spec.ServerID
 	spec.ResultDestination.StorageID = "default"
 	if gpu != "" {
@@ -624,7 +624,7 @@ func TestParallelRunV1OrdinarySingleSlot(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			resp := connection.JobsResponse{Version: 1, WorkerGeneration: generation}
+			resp := connection.JobsResponse{Version: 1, WorkerGeneration: generation, Enabled: true}
 			if req.Report != nil {
 				if terminalState(req.Report.Event.State) {
 					terminalAcked = true

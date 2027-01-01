@@ -36,6 +36,10 @@ func (j *journal) noteStopRecord(r *record, reason string) error {
 	return j.save()
 }
 func (j *journal) controlRecord(r *record, a *connection.JobAssignment, enabled bool) error {
+	// An acknowledged terminal replay can address the previous slot occupant.
+	if a != nil && r != nil && a.AttemptID != r.Assignment.AttemptID {
+		a = nil
+	}
 	reason := ""
 	if a != nil && a.CancelRequested {
 		reason = "CANCEL_REQUESTED"

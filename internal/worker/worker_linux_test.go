@@ -1096,8 +1096,12 @@ func TestAcceptSlotTerminalReplayAfterSlotReoccupied(t *testing.T) {
 		t.Fatal(err)
 	}
 	reportB := j.slotRecord(1).Report
+	a1.CancelRequested = true
 	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
 		t.Fatal("terminal replay after slot reoccupied was not dropped", err)
+	}
+	if err := j.controlRecord(j.slotRecord(1), &a1, true); err != nil || j.slotRecord(1).Runtime.DesiredStop != "" {
+		t.Fatal("late cancellation reached the replacement attempt", err)
 	}
 	if j.slotRecord(1) == nil || j.slotRecord(1).Assignment.AttemptID != b.AttemptID || j.slotRecord(1).Report != reportB || j.slotRecord(0) == nil {
 		t.Fatal("terminal replay replaced the new occupant or changed slot 0")

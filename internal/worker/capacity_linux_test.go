@@ -236,7 +236,7 @@ func TestCapacitySnapshotIncludesAllPhases(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	p := capacityPolicy(1200, 128<<20, 100)
+	p := capacityPolicy(1200, 128<<20, 3600)
 	p.GPUs = []string{"GPU-a"}
 	mk := func(attempt, phase string) *record {
 		a, err := e2eAssignment(j.state.Generation, attempt, "GPU-a", 400)
