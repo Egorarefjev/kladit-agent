@@ -1713,3 +1713,17 @@ func TestSyncProtocolAcrossPolicyChangeAndRestart(t *testing.T) {
 		t.Fatal("idle worker attempted a forbidden protocol downgrade")
 	}
 }
+
+func TestIdleJournalPreservesCurrentForReinstall(t *testing.T) {
+	data, err := encodeJournalValue(journalState{Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["current"]) != "null" {
+		t.Fatal("idle journal must include an explicit null current record")
+	}
+}

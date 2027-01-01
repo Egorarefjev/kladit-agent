@@ -26,7 +26,7 @@ type journalState struct {
 	Drain      string          `json:"drain,omitempty"`
 	Version    int             `json:"version"`
 	Generation string          `json:"generation"`
-	Current    *record         `json:"current,omitempty"`
+	Current    *record         `json:"current"`
 	Slots      map[int]*record `json:"slots,omitempty"`
 	SlotCount  int             `json:"slot_count,omitempty"`
 }
