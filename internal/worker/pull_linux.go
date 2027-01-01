@@ -40,12 +40,12 @@ type activePull struct {
 // every field; a pull goroutine only sends its outcome to the shared
 // buffered channel, never touching the journal or a start permit.
 type imagePulls struct {
-	pending    map[pullKey]*pullRequest
-	active     map[pullKey]activePull
-	completed  map[pullKey]*pullOutcome
-	outcomes   chan pullOutcome
+	pending     map[pullKey]*pullRequest
+	active      map[pullKey]activePull
+	completed   map[pullKey]*pullOutcome
+	outcomes    chan pullOutcome
 	retryDelays []time.Duration
-	nextToken  uint64
+	nextToken   uint64
 }
 
 func newImagePulls(retryDelays []time.Duration) imagePulls {

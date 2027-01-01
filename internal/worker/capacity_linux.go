@@ -31,11 +31,11 @@ const maxCapacityGPUs = 16
 // future growth. A zero MemoryUnconsumed with a non-zero quota is
 // treated as the full quota.
 type reservedAttempt struct {
-	AttemptID       string
-	CPUMillis      uint64
-	MemoryBytes    uint64
+	AttemptID        string
+	CPUMillis        uint64
+	MemoryBytes      uint64
 	MemoryUnconsumed uint64
-	GPU            string
+	GPU              string
 }
 
 // Host counters are variables so tests can substitute fake system
@@ -170,7 +170,7 @@ func buildCapacityReserved(ctx context.Context, p policy.Worker, reserved []rese
 		CPUMillis:      cpu,
 		MemoryBytes:    mem,
 		TimeoutSeconds: p.Limits.TimeoutSeconds,
-		GPUs:          capacityGPUsReserved(probeCtx, p, excluded, "/sys/class/drm", "/sys/dev/char", statDeviceNode),
+		GPUs:           capacityGPUsReserved(probeCtx, p, excluded, "/sys/class/drm", "/sys/dev/char", statDeviceNode),
 	}
 }
 

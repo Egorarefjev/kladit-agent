@@ -166,18 +166,18 @@ func TestJobsV2Protocol(t *testing.T) {
 	}
 }
 
-func TestJobsV2RejectsMissingSlotReadyAndReportAssignment(t *testing.T) {
+func TestJobsV2AcceptsServerResponseAndRejectsUnboundAssignment(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1}`, workerGeneration)
 	}))
 	defer server.Close()
 	c := trustedClient(t, server)
 	ready := false
-	if _, err := c.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 0, SlotCount: 1, SlotReady: &ready, AccountedAttemptIDs: []string{}}); err == nil {
-		t.Fatal("response without slot_ready accepted")
+	if _, err := c.SyncJobsV2(context.Background(), JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 0, SlotCount: 1, SlotReady: &ready, AccountedAttemptIDs: []string{}}); err != nil {
+		t.Fatal(err)
 	}
 	server2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"assignment":{"job_id":%q,"attempt_id":%q,"worker_generation":%q,"spec":{},"spec_hash":%q,"assignment_token":%q,"state":"assigned","acknowledged_seq":0,"prepare_deadline_at":"2099-01-01T00:00:00Z"}}`, workerGeneration, workerGeneration, workerGeneration, workerGeneration, strings.Repeat("a", 64), testToken)
+		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"assignment":{"slot":0,"job_id":%q,"attempt_id":%q,"worker_generation":%q,"spec":{},"spec_hash":%q,"assignment_token":%q,"state":"assigned","acknowledged_seq":0,"prepare_deadline_at":"2099-01-01T00:00:00Z"}}`, workerGeneration, workerGeneration, workerGeneration, workerGeneration, strings.Repeat("a", 64), testToken)
 	}))
 	defer server2.Close()
 	c2 := trustedClient(t, server2)
@@ -238,7 +238,10 @@ func TestJobsV2RejectsInvalidRequestsLocally(t *testing.T) {
 		{"report bad token", func(r *JobsRequestV2) { r.Report = validReport(); r.Report.AssignmentToken = "short" }},
 		{"report seq zero", func(r *JobsRequestV2) { r.Report = validReport(); r.Report.Event.Seq = 0 }},
 		{"report seq too large", func(r *JobsRequestV2) { r.Report = validReport(); r.Report.Event.Seq = 9007199254740992 }},
-		{"report with capacity", func(r *JobsRequestV2) { r.Report = validReport(); r.Capacity = &JobCapacity{Arch: "amd64", CPUMillis: 1, MemoryBytes: 1, TimeoutSeconds: 1, GPUs: []JobCapacityGPU{}} }},
+		{"report with capacity", func(r *JobsRequestV2) {
+			r.Report = validReport()
+			r.Capacity = &JobCapacity{Arch: "amd64", CPUMillis: 1, MemoryBytes: 1, TimeoutSeconds: 1, GPUs: []JobCapacityGPU{}}
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -275,7 +278,6 @@ func TestJobsV2RejectsInvalidResponses(t *testing.T) {
 		{"generation mismatch", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":null}`, otherGeneration), false},
 		{"slot mismatch", strings.Replace(validBody(), `"slot":0`, `"slot":1`, 1), false},
 		{"slot_count mismatch", strings.Replace(validBody(), `"slot_count":1`, `"slot_count":2`, 1), false},
-		{"missing slot_ready", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":null}`, workerGeneration), false},
 		{"unknown field", strings.Replace(validBody(), `"assignment":null`, `"assignment":null,"unknown":true`, 1), false},
 		{"trailing JSON", validBody() + " {}", false},
 		{"oversized", strings.Repeat("x", 32769), false},

@@ -485,7 +485,7 @@ func TestSupervisorSyncV2UnauthorizedStopsAllSlotsPreservingFirstReason(t *testi
 	}))
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)
-	ctx, cancel := context.WithTimeout(context.Background(), 10 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test"}); err == nil {
 		t.Fatal("401 sync did not fail the supervisor")
@@ -554,7 +554,7 @@ func TestSupervisorDrainRequiresFullV2Pass(t *testing.T) {
 	}))
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)
-	ctx, cancel := context.WithTimeout(context.Background(), 20 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := Run(ctx, Options{PolicyPath: profile, StatePath: state, DockerSocket: socket, ConfigPath: config, TokenPath: token, Version: "test", Drain: true}); err != nil {
 		t.Fatal(err)

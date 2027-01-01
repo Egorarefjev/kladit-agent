@@ -91,6 +91,7 @@ type JobsRequest struct {
 
 // JobAssignment is transport data; the worker validates the executable spec locally.
 type JobAssignment struct {
+	Slot                 *int            `json:"slot,omitempty"`
 	JobID                string          `json:"job_id"`
 	AttemptID            string          `json:"attempt_id"`
 	WorkerGeneration     string          `json:"worker_generation"`
@@ -130,19 +131,19 @@ const ParallelGPUCapability = "jobs.parallel_gpu.v1"
 // JobsRequestV2 is the separate parallel-GPU sync. It reuses v1 fields
 // and protections, but carries slot identity in every request/response.
 type JobsRequestV2 struct {
-	Capacity             *JobCapacity  `json:"capacity,omitempty"`
-	Telemetry            *JobTelemetry `json:"telemetry,omitempty"`
-	Version              int           `json:"version"`
-	WorkerGeneration     string        `json:"worker_generation"`
-	AgentVersion         string        `json:"agent_version"`
-	Capabilities         []string      `json:"capabilities"`
-	ExecuteAllowed       bool          `json:"execute_allowed"`
-	PreflightOK          bool          `json:"preflight_ok"`
-	Slot                 int           `json:"slot"`
-	SlotCount            int           `json:"slot_count"`
-	SlotReady            *bool        `json:"slot_ready"`
-	AccountedAttemptIDs  []string      `json:"accounted_attempt_ids"`
-	Report               *JobReport    `json:"report,omitempty"`
+	Capacity            *JobCapacity  `json:"capacity,omitempty"`
+	Telemetry           *JobTelemetry `json:"telemetry,omitempty"`
+	Version             int           `json:"version"`
+	WorkerGeneration    string        `json:"worker_generation"`
+	AgentVersion        string        `json:"agent_version"`
+	Capabilities        []string      `json:"capabilities"`
+	ExecuteAllowed      bool          `json:"execute_allowed"`
+	PreflightOK         bool          `json:"preflight_ok"`
+	Slot                int           `json:"slot"`
+	SlotCount           int           `json:"slot_count"`
+	SlotReady           *bool         `json:"slot_ready"`
+	AccountedAttemptIDs []string      `json:"accounted_attempt_ids"`
+	Report              *JobReport    `json:"report,omitempty"`
 }
 
 // JobsResponseV2 mirrors JobsRequestV2 slot fields. At most one report,
@@ -154,11 +155,11 @@ type JobsResponseV2 struct {
 	Version           int                 `json:"version"`
 	WorkerGeneration  string              `json:"worker_generation"`
 	Enabled           bool                `json:"enabled"`
-	Slot              int                `json:"slot"`
-	SlotCount         int                `json:"slot_count"`
-	SlotReady         *bool             `json:"slot_ready"`
-	ACK              *JobACK            `json:"ack"`
-	Assignment       *JobAssignment     `json:"assignment"`
+	Slot              int                 `json:"slot"`
+	SlotCount         int                 `json:"slot_count"`
+	SlotReady         *bool               `json:"slot_ready"`
+	ACK               *JobACK             `json:"ack"`
+	Assignment        *JobAssignment      `json:"assignment"`
 }
 
 func ValidSlotRange(slot, slotCount int) bool {
@@ -324,14 +325,20 @@ func (c *Client) SyncJobsV2(ctx context.Context, request JobsRequestV2) (JobsRes
 	var result JobsResponseV2
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 2 || result.WorkerGeneration != request.WorkerGeneration || result.Slot != request.Slot || result.SlotCount != request.SlotCount || result.SlotReady == nil || len(result.ReadRequests) > 2 || (request.Report != nil && result.Assignment != nil) || (request.Report != nil && result.ACK != nil && (result.ACK.AttemptID != request.Report.AttemptID || result.ACK.Seq != request.Report.Event.Seq)) {
+	if d.Decode(&result) != nil || d.Decode(new(any)) != io.EOF || result.Version != 2 || result.WorkerGeneration != request.WorkerGeneration || result.Slot != request.Slot || result.SlotCount != request.SlotCount || len(result.ReadRequests) > 2 || (request.Report != nil && result.ACK != nil && (result.ACK.AttemptID != request.Report.AttemptID || result.ACK.Seq != request.Report.Event.Seq)) {
 		return JobsResponseV2{}, fmt.Errorf("invalid worker v2 response")
 	}
 	if result.ACK != nil && (!ValidJobIdentity(result.ACK.AttemptID) || result.ACK.Seq == 0 || result.ACK.Seq > 9007199254740991) {
 		return JobsResponseV2{}, fmt.Errorf("invalid worker ACK")
 	}
-	if result.Assignment != nil && !ValidJobAssignment(result.Assignment, request.WorkerGeneration) {
-		return JobsResponseV2{}, fmt.Errorf("invalid worker assignment")
+	if a := result.Assignment; a != nil {
+		if a.Slot == nil || *a.Slot != request.Slot || !ValidJobAssignment(a, request.WorkerGeneration) {
+			return JobsResponseV2{}, fmt.Errorf("invalid worker assignment")
+		}
+		// Reports can carry updated control for the same attempt, never new work.
+		if request.Report != nil && (result.ACK == nil || a.AttemptID != request.Report.AttemptID || a.SpecHash != request.Report.SpecHash || a.AssignmentToken != request.Report.AssignmentToken) {
+			return JobsResponseV2{}, fmt.Errorf("unexpected assignment with report")
+		}
 	}
 	return result, nil
 }

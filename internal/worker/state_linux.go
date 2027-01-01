@@ -21,12 +21,12 @@ type record struct {
 }
 
 type journalState struct {
-	Drain      string            `json:"drain,omitempty"`
-	Version    int              `json:"version"`
-	Generation string            `json:"generation"`
-	Current    *record          `json:"current,omitempty"`
-	Slots      map[int]*record  `json:"slots,omitempty"`
-	SlotCount  int              `json:"slot_count,omitempty"`
+	Drain      string          `json:"drain,omitempty"`
+	Version    int             `json:"version"`
+	Generation string          `json:"generation"`
+	Current    *record         `json:"current,omitempty"`
+	Slots      map[int]*record `json:"slots,omitempty"`
+	SlotCount  int             `json:"slot_count,omitempty"`
 }
 
 // slotRecord returns the record for a slot. Slot 0 is stored in Current
@@ -330,7 +330,7 @@ func (j *journal) acceptSlot(slot int, response connection.JobsResponseV2) error
 			AttemptID:       a.AttemptID,
 			SpecHash:        a.SpecHash,
 			AssignmentToken: a.AssignmentToken,
-			Event: connection.JobEvent{Seq: 1, State: "preparing"},
+			Event:           connection.JobEvent{Seq: 1, State: "preparing"},
 		},
 	}
 	if j.wouldExceedJournalLimit(j.candidateStateWith(slot, &r)) {

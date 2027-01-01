@@ -15,13 +15,13 @@ func TestParallelGPUFixtureContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		Version   int    `json:"version"`
-		Endpoint  string `json:"endpoint"`
+		Version    int    `json:"version"`
+		Endpoint   string `json:"endpoint"`
 		Capability string `json:"capability"`
-		Cases     []struct {
-			Name      string          `json:"name"`
-			Request   json.RawMessage `json:"request"`
-			Response  json.RawMessage `json:"expected_response"`
+		Cases      []struct {
+			Name     string          `json:"name"`
+			Request  json.RawMessage `json:"request"`
+			Response json.RawMessage `json:"expected_response"`
 		} `json:"cases"`
 	}
 	if json.Unmarshal(data, &fixture) != nil || fixture.Version != 2 || fixture.Endpoint != "/api/v1/agent/jobs/sync-v2" || fixture.Capability != ParallelGPUCapability || len(fixture.Cases) == 0 {

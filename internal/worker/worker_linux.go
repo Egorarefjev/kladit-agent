@@ -16,9 +16,9 @@ import (
 )
 
 type syncResult struct {
-	response  connection.JobsResponse
-	v2        connection.JobsResponseV2
-	slot      int
+	response connection.JobsResponse
+	v2       connection.JobsResponseV2
+	slot     int
 	isV2     bool
 	err      error
 }
@@ -342,8 +342,8 @@ func Run(ctx context.Context, options Options) error {
 			v2req := connection.JobsRequestV2{
 				Version: 2, WorkerGeneration: j.state.Generation, AgentVersion: options.Version,
 				ExecuteAllowed: allowed && !j.draining(),
-				Capabilities: []string{"jobs.execute.v1", connection.ParallelGPUCapability, connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability},
-				Slot: slot, SlotCount: slotCount, AccountedAttemptIDs: accountedIDs,
+				Capabilities:   []string{"jobs.execute.v1", connection.ParallelGPUCapability, connection.ResultReadCapability, connection.ResultStreamCapability, connection.TelemetryCapability, connection.AMDExecutionCapability, connection.QueueCapability, connection.CapacityCapability},
+				Slot:           slot, SlotCount: slotCount, AccountedAttemptIDs: accountedIDs,
 			}
 			if policyErr == nil && p.AllowIntelSharedGPU {
 				v2req.Capabilities = append(v2req.Capabilities, connection.IntelExecutionCapability)

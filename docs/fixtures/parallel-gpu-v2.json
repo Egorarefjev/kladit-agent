@@ -116,6 +116,7 @@
         "slot_ready": true,
         "ack": null,
         "assignment": {
+          "slot": 1,
           "job_id": "12345678-1234-4234-8234-123456789aaa",
           "attempt_id": "12345678-1234-4234-8234-123456789def",
           "worker_generation": "12345678-1234-4234-8234-123456789abc",

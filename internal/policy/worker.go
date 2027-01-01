@@ -24,7 +24,7 @@ type Worker struct {
 	Limits              WorkerLimits      `json:"limits"`
 	MinFreeDiskBytes    uint64            `json:"min_free_disk_bytes"`
 	MinFreeMemoryBytes  uint64            `json:"min_free_memory_bytes"`
-	MaxParallelGPUJobs  int              `json:"max_parallel_gpu_jobs,omitempty"`
+	MaxParallelGPUJobs  int               `json:"max_parallel_gpu_jobs,omitempty"`
 }
 
 // WorkerLimits bounds later per-job resource requests; it never reserves resources.
@@ -141,6 +141,7 @@ func (p Worker) ExecuteAllowed() bool { return p.Capabilities["jobs.execute"] }
 var resourceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func ValidResourceID(id string) bool { return resourceID.MatchString(id) }
+
 // ValidInputPath checks POSIX paths (the worker is Linux-first).
 // filepath.IsAbs/Clean are platform-dependent, so use path semantics
 // and reject backslashes instead of depending on the host OS.

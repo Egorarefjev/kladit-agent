@@ -80,25 +80,25 @@ type parallelE2ERequest struct {
 }
 
 type parallelE2EBackend struct {
-	mu             sync.Mutex
-	generation     string
-	bySlot         map[int]connection.JobAssignment
-	issued         map[int]bool
-	controlDone    map[string]bool
-	cancelEnabled  map[string]bool
-	cancelDone     map[string]bool
-	terminalAcked  map[string]bool
-	replayed       map[string]bool
-	replays        int
-	mismatches     int
-	candidate      connection.JobAssignment
-	candidateGPU   string
-	candidateCPU   uint64
-	candidateOn    bool
+	mu              sync.Mutex
+	generation      string
+	bySlot          map[int]connection.JobAssignment
+	issued          map[int]bool
+	controlDone     map[string]bool
+	cancelEnabled   map[string]bool
+	cancelDone      map[string]bool
+	terminalAcked   map[string]bool
+	replayed        map[string]bool
+	replays         int
+	mismatches      int
+	candidate       connection.JobAssignment
+	candidateGPU    string
+	candidateCPU    uint64
+	candidateOn     bool
 	candidateIssued bool
-	refusals       int
-	requests       []parallelE2ERequest
-	logCalls       atomic.Int32
+	refusals        int
+	requests        []parallelE2ERequest
+	logCalls        atomic.Int32
 }
 
 func newParallelE2EBackend(generation string, a, b, candidate connection.JobAssignment) *parallelE2EBackend {
@@ -110,8 +110,8 @@ func newParallelE2EBackend(generation string, a, b, candidate connection.JobAssi
 		cancelEnabled: map[string]bool{},
 		cancelDone:    map[string]bool{},
 		terminalAcked: map[string]bool{},
-		replayed:     map[string]bool{},
-		candidate:    candidate,
+		replayed:      map[string]bool{},
+		candidate:     candidate,
 		candidateGPU:  "GPU-b",
 		candidateCPU:  cpuOfCandidate(candidate),
 	}
@@ -238,7 +238,7 @@ func (b *parallelE2EBackend) handleSyncV2(w http.ResponseWriter, r *http.Request
 		rec.CapacityCPU = req.Capacity.CPUMillis
 	}
 	b.requests = append(b.requests, rec)
-	resp := connection.JobsResponseV2{Version: 2, WorkerGeneration: req.WorkerGeneration, Slot: req.Slot, SlotCount: req.SlotCount, SlotReady: req.SlotReady}
+	resp := connection.JobsResponseV2{Version: 2, WorkerGeneration: req.WorkerGeneration, Slot: req.Slot, SlotCount: req.SlotCount, Enabled: true}
 	if req.Report != nil {
 		if terminalState(req.Report.Event.State) {
 			b.terminalAcked[req.Report.AttemptID] = true
@@ -278,6 +278,7 @@ func (b *parallelE2EBackend) handleSyncV2(w http.ResponseWriter, r *http.Request
 	}
 	if a, ok := assignments[req.Slot]; ok && !b.issued[req.Slot] {
 		b.issued[req.Slot] = true
+		a.Slot = &req.Slot
 		b.bySlot[req.Slot] = a
 		aa := a
 		resp.Assignment = &aa
@@ -301,6 +302,7 @@ func (b *parallelE2EBackend) handleSyncV2(w http.ResponseWriter, r *http.Request
 			return
 		}
 		b.candidateIssued = true
+		b.candidate.Slot = &req.Slot
 		b.bySlot[req.Slot] = b.candidate
 		c := b.candidate
 		resp.Assignment = &c
@@ -354,7 +356,7 @@ esac
 func TestParallelRunEndToEnd(t *testing.T) {
 	root := privateDir(t)
 	profile := filepath.Join(root, "policy.json")
-	p := capacityPolicy(1000, 1 << 30, 3600)
+	p := capacityPolicy(1000, 1<<30, 3600)
 	p.GPUs = []string{"GPU-a", "GPU-b"}
 	p.MaxParallelGPUJobs = 2
 	p.GPUIdleMemoryBytes = 16 << 20
@@ -525,10 +527,10 @@ func TestParallelRunEndToEnd(t *testing.T) {
 	if rec == nil || rec.Assignment.AttemptID != cAttempt || rec.Report.Event.State != "running" {
 		t.Fatalf("restart lost running C record: %+v", rec)
 	}
-	if _, err := os.Stat(filepath.Join(state, ".done-" + aAttempt + ".json")); err != nil {
+	if _, err := os.Stat(filepath.Join(state, ".done-"+aAttempt+".json")); err != nil {
 		t.Fatal("A tombstone lost on restart", err)
 	}
-	if _, err := os.Stat(filepath.Join(state, ".done-" + bAttempt + ".json")); err != nil {
+	if _, err := os.Stat(filepath.Join(state, ".done-"+bAttempt+".json")); err != nil {
 		t.Fatal("B tombstone lost on restart", err)
 	}
 	j.Close()
@@ -560,7 +562,7 @@ func TestParallelRunEndToEnd(t *testing.T) {
 	if j.state.Drain != "complete" || j.state.Generation != generation || j.slotCount() != 2 || j.anyActive() {
 		t.Fatalf("drain did not preserve generation/slot_count or free slots: %+v", j.state)
 	}
-	if _, err := os.Stat(filepath.Join(state, ".done-" + cAttempt + ".json")); err != nil {
+	if _, err := os.Stat(filepath.Join(state, ".done-"+cAttempt+".json")); err != nil {
 		t.Fatal("C tombstone lost on drain", err)
 	}
 	j.Close()
@@ -588,7 +590,7 @@ func TestParallelRunEndToEnd(t *testing.T) {
 func TestParallelRunV1OrdinarySingleSlot(t *testing.T) {
 	root := privateDir(t)
 	profile := filepath.Join(root, "policy.json")
-	writeCapacityPolicy(t, profile, capacityPolicy(1000, 1 << 30, 3600))
+	writeCapacityPolicy(t, profile, capacityPolicy(1000, 1<<30, 3600))
 	state := filepath.Join(root, "state")
 	j, err := openJournal(state)
 	if err != nil {
@@ -669,7 +671,7 @@ func TestParallelRunV1OrdinarySingleSlot(t *testing.T) {
 	if j.state.Version != 1 || j.state.Current != nil || j.state.Generation != generation || v2Calls.Load() != 0 {
 		t.Fatalf("v1 run changed journal version or used sync-v2: %+v v2=%d", j.state, v2Calls.Load())
 	}
-	if _, err := os.Stat(filepath.Join(state, ".done-" + attempt + ".json")); err != nil {
+	if _, err := os.Stat(filepath.Join(state, ".done-"+attempt+".json")); err != nil {
 		t.Fatal("v1 tombstone missing", err)
 	}
 }

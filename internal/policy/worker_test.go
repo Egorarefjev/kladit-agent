@@ -100,7 +100,7 @@ func itoa(v int) string {
 	}
 	s := ""
 	for v > 0 {
-		s = string(rune('0' + v%10)) + s
+		s = string(rune('0'+v%10)) + s
 		v /= 10
 	}
 	return s
