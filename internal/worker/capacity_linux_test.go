@@ -78,6 +78,231 @@ func TestBuildCapacityUsesPolicyAndHostBounds(t *testing.T) {
 	}
 }
 
+func TestRemainingBudgetNeverMultiplies(t *testing.T) {
+	p := capacityPolicy(1000, 4096, 100)
+	p.MaxParallelGPUJobs = 4
+	cpu, mem, ok := remainingBudget(p, []reservedAttempt{
+		{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024},
+		{AttemptID: "b", CPUMillis: 300, MemoryBytes: 1024},
+		{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024}, // duplicate attempt counted once
+	})
+	if !ok || cpu != 300 || mem != 2048 {
+		t.Fatalf("budget remainder wrong: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	if _, _, ok := remainingBudget(p, []reservedAttempt{{AttemptID: "x", CPUMillis: 1001}}); ok {
+		t.Fatal("over-reserved budget accepted")
+	}
+	// Values above the safe bound must be rejected before accumulation;
+	// otherwise 9007199254740991-r underflows and the sum wraps,
+	// overstating the remainder.
+	for _, bad := range []reservedAttempt{
+		{AttemptID: "huge-cpu", CPUMillis: 9007199254740992},
+		{AttemptID: "huge-cpu", CPUMillis: ^uint64(0)},
+		{AttemptID: "huge-mem", MemoryBytes: 9007199254740992},
+		{AttemptID: "huge-mem", MemoryBytes: ^uint64(0)},
+		{AttemptID: "over-limit-cpu", CPUMillis: 1001, MemoryBytes: 1},
+		{AttemptID: "over-limit-mem", CPUMillis: 1, MemoryBytes: 4097},
+	} {
+		if _, _, ok := remainingBudget(p, []reservedAttempt{bad}); ok {
+			t.Fatalf("reserved value above safe bound/limits accepted: %+v", bad)
+		}
+	}
+	if _, _, ok := remainingBudget(capacityPolicy(9007199254740992, 4096, 100), []reservedAttempt{}); ok {
+		t.Fatal("policy limit above safe bound accepted")
+	}
+	p.GPUs = []string{"GPU-a", "GPU-a", "GPU-b", "bad"}
+	if got := effectiveParallelSlots(p); got != 2 {
+		t.Fatalf("effective slots must cap by unique GPUs, got %d", got)
+	}
+	if got := effectiveParallelSlots(capacityPolicy(1000, 4096, 100)); got != 0 {
+		t.Fatalf("no GPUs must give 0 parallel slots, got %d", got)
+	}
+}
+
+func TestReservedAttemptsFailClosedOnInvalidSpec(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	p := capacityPolicy(1000, 4096, 100)
+	// A raw spec with cpu above the safe bound and policy limit must
+	// not be trusted as a reserve; it reserves the full limits.
+	j.state.Current = &record{Assignment: connection.JobAssignment{
+		AttemptID: "12345678-1234-4234-8234-123456789bbb",
+		Spec:      json.RawMessage(`{"argv":["/bin/true"],"cpu_millis":9007199254740992,"memory_bytes":4096,"network":"none"}`),
+	}}
+	reserved := reservedAttempts(j, p)
+	if len(reserved) != 1 || reserved[0].CPUMillis != p.Limits.CPUMillis || reserved[0].MemoryBytes != p.Limits.MemoryBytes {
+		t.Fatalf("invalid spec did not reserve full limits: %+v", reserved)
+	}
+	if cpu, mem, ok := remainingBudget(p, reserved); !ok || cpu != 0 || mem != 0 {
+		t.Fatalf("full-limit reserve must leave a zero remainder: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	if buildParallelCapacity(context.Background(), p, reserved) != nil {
+		t.Fatal("zero remainder must not produce parallel capacity")
+	}
+}
+
+// setHostCounters substitutes fake system counters for capacity
+// builders and restores the real ones afterwards.
+func setHostCounters(t *testing.T, cpus int, total, available uint64, err error) {
+	t.Helper()
+	oldCPU, oldMem := hostNumCPU, hostMemory
+	hostNumCPU = func() int { return cpus }
+	hostMemory = func() (uint64, uint64, error) { return total, available, err }
+	t.Cleanup(func() { hostNumCPU, hostMemory = oldCPU, oldMem })
+}
+
+func TestFreeRemainderSubtractsFromHostBounds(t *testing.T) {
+	p := capacityPolicy(1000, 4096, 100)
+	reserved := []reservedAttempt{{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024, MemoryUnconsumed: 1024}}
+	// Host CPU bound (800) tighter than policy: 800-400=400.
+	// Host excess 2048: min(4096-1024, 2048-1024)=1024.
+	cpu, mem, ok := freeRemainder(p, reserved, 800, 2048)
+	if !ok || cpu != 400 || mem != 1024 {
+		t.Fatalf("host-bound remainder wrong: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	// Reliable consumed portion reduces only the host bound:
+	// unconsumed 512 -> min(3072, 2048-512)=1536.
+	cpu, mem, ok = freeRemainder(p, []reservedAttempt{{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024, MemoryUnconsumed: 512}}, 800, 2048)
+	if !ok || cpu != 400 || mem != 1536 {
+		t.Fatalf("unconsumed remainder wrong: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	// External load: host excess below unconsumed quota must fail.
+	if _, _, ok := freeRemainder(p, reserved, 2000, 512); ok {
+		t.Fatal("host excess below unconsumed quota accepted")
+	}
+	// CPU base below reserved sum must fail.
+	if _, _, ok := freeRemainder(p, reserved, 300, 2048); ok {
+		t.Fatal("CPU base below reserved sum accepted")
+	}
+	// Duplicate attempt counted once.
+	cpu, mem, ok = freeRemainder(p, []reservedAttempt{
+		{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024, MemoryUnconsumed: 1024},
+		{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024, MemoryUnconsumed: 1024},
+	}, 2000, 4096)
+	if !ok || cpu != 600 || mem != 3072 {
+		t.Fatalf("duplicate reserve counted twice: cpu=%d mem=%d ok=%v", cpu, mem, ok)
+	}
+	// Saturating: unconsumed above quota and huge values fail.
+	if _, _, ok := freeRemainder(p, []reservedAttempt{{AttemptID: "x", MemoryBytes: 1024, MemoryUnconsumed: 2048}}, 2000, 4096); ok {
+		t.Fatal("unconsumed above quota accepted")
+	}
+	if _, _, ok := freeRemainder(p, []reservedAttempt{{AttemptID: "x", CPUMillis: ^uint64(0)}}, 2000, 4096); ok {
+		t.Fatal("huge reserved CPU accepted")
+	}
+}
+
+func TestBuildCapacityUsesFakeHostCounters(t *testing.T) {
+	p := capacityPolicy(5000, 4096, 100)
+	p.MinFreeMemoryBytes = 1000
+	setHostCounters(t, 2, 100000, 2000, nil)
+	// cpu: min(5000, 2000)=2000; memory: min(4096, 2000-1000)=1000.
+	block := buildCapacity(context.Background(), p)
+	if block == nil || block.CPUMillis != 2000 || block.MemoryBytes != 1000 || block.TimeoutSeconds != 100 {
+		t.Fatalf("fake host counters not applied: %+v", block)
+	}
+	setHostCounters(t, 2, 100000, 999, nil)
+	if buildCapacity(context.Background(), p) != nil {
+		t.Fatal("MemAvailable below MinFreeMemoryBytes produced capacity")
+	}
+	setHostCounters(t, 2, 100000, 2000, fmt.Errorf("incomplete counters"))
+	if buildCapacity(context.Background(), p) != nil {
+		t.Fatal("unreliable host counters produced capacity")
+	}
+}
+
+func TestBuildParallelCapacitySubtractsFromHostBounds(t *testing.T) {
+	p := capacityPolicy(1000, 4096, 100)
+	p.MinFreeMemoryBytes = 1000
+	setHostCounters(t, 2, 100000, 5000, nil)
+	reserved := []reservedAttempt{{AttemptID: "a", CPUMillis: 400, MemoryBytes: 1024, MemoryUnconsumed: 1024}}
+	// cpu: min(1000,2000)-400=600; memory: min(3072, 4000-1024)=2976.
+	block := buildParallelCapacity(context.Background(), p, reserved)
+	if block == nil || block.CPUMillis != 600 || block.MemoryBytes != 2976 {
+		t.Fatalf("parallel host-bound remainder wrong: %+v", block)
+	}
+	// External load drops MemAvailable: excess 1000 < unconsumed 1024.
+	setHostCounters(t, 2, 100000, 2000, nil)
+	if buildParallelCapacity(context.Background(), p, reserved) != nil {
+		t.Fatal("external load left no host memory for unconsumed quota")
+	}
+}
+
+func TestCapacitySnapshotIncludesAllPhases(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	p := capacityPolicy(1200, 128<<20, 3600)
+	p.GPUs = []string{"GPU-a"}
+	mk := func(attempt, phase string) *record {
+		a, err := e2eAssignment(j.state.Generation, attempt, "GPU-a", 400)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &record{Assignment: a, Runtime: &execution{Phase: phase}}
+		return r
+	}
+	j.state.Current = mk("12345678-1234-4234-8234-123456789bbb", "unknown")
+	j.state.Slots = map[int]*record{
+		1: mk("12345678-1234-4234-8234-123456789ccc", "stopped_before_start"),
+		2: mk("12345678-1234-4234-8234-123456789ddd", "running"),
+	}
+	j.state.Slots[1].Runtime.DesiredStop = "CANCEL_REQUESTED"
+	reserved, ids := capacitySnapshot(j, p)
+	if len(reserved) != 3 || len(ids) != 3 {
+		t.Fatalf("snapshot must include all phases: reserved=%+v ids=%v", reserved, ids)
+	}
+	for i, r := range reserved {
+		if r.AttemptID != ids[i] || r.CPUMillis != 400 || r.MemoryBytes != 32<<20 || r.MemoryUnconsumed != 32<<20 || r.GPU != "GPU-a" {
+			t.Fatalf("phase %d reserve wrong: %+v", i, r)
+		}
+	}
+}
+
+func TestCapacityGPUsReservedExcludesOccupiedBeforeProbe(t *testing.T) {
+	writeFakeTool(t, "nvidia-smi", `#!/bin/sh
+case "$1" in
+ --query-gpu=*) printf '%s\n' "$GPU_ROWS" ;;
+ --query-compute-apps=*) exit 0 ;;
+ *) exit 1 ;;
+esac
+`)
+	t.Setenv("GPU_ROWS", strings.Join([]string{
+		"GPU-reserved, 4096, 8, 0, Disabled, Disabled, Default",
+		"GPU-free, 4096, 8, 0, Disabled, Disabled, Default",
+	}, "\n"))
+	p := capacityPolicy(500, 4096, 100)
+	p.GPUIdleMemoryBytes = 16 << 20
+	p.GPUs = []string{"GPU-reserved", "GPU-free"}
+	gpus := capacityGPUsReserved(context.Background(), p, map[string]bool{"GPU-reserved": true}, privateDir(t), privateDir(t), statDeviceNode)
+	if len(gpus) != 1 || gpus[0].UUID != "GPU-free" {
+		t.Fatalf("reserved GPU must be excluded before probing: %+v", gpus)
+	}
+}
+
+func TestAcceptRejectsNewV1AssignmentWhenOtherSlotActive(t *testing.T) {
+	j, err := openJournal(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	a1 := gpuAssignmentFixture(j.state.Generation, "12345678-1234-4234-8234-123456789ccc", "GPU-b")
+	if err := j.acceptSlot(1, connection.JobsResponseV2{Version: 2, WorkerGeneration: j.state.Generation, Slot: 1, SlotCount: 2, Assignment: &a1}); err != nil {
+		t.Fatal("slot 1 assignment rejected", err)
+	}
+	a0 := assignmentFixture(j.state.Generation)
+	if err := j.accept(connection.JobsResponse{Assignment: &a0}); err == nil {
+		t.Fatal("new v1 assignment accepted while slot 1 is active")
+	}
+}
+
 func TestAttachCapacityRespectsRequestBound(t *testing.T) {
 	p := capacityPolicy(500, 4096, 100)
 	request := connection.JobsRequest{Version: 1, WorkerGeneration: "12345678-1234-4234-8234-123456789abc", AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", connection.QueueCapability, connection.QueueIdleCapability, connection.CapacityCapability}, ExecuteAllowed: true, PreflightOK: true}

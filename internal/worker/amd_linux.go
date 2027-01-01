@@ -125,7 +125,7 @@ func validAMDSelection(r *record) bool {
 	return !amd
 }
 
-func (j *journal) selectAMD(ctx context.Context, s jobSpec) error {
+func (j *journal) selectAMDRecord(r *record, ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "AMD-") {
 		return nil
 	}
@@ -136,13 +136,16 @@ func (j *journal) selectAMD(ctx context.Context, s jobSpec) error {
 	if err != nil {
 		return err
 	}
-	if old := j.state.Current.Runtime.AMD; old != nil {
-		if *old != a {
+	if r != nil && r.Runtime != nil && r.Runtime.AMD != nil {
+		if *r.Runtime.AMD != a {
 			return fmt.Errorf("GPU_STATE_UNKNOWN")
 		}
 		return nil
 	}
-	j.state.Current.Runtime.AMD = &a
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	r.Runtime.AMD = &a
 	return j.save()
 }
 
@@ -252,6 +255,9 @@ func amdFreeVRAM(g metrics.GPU, idleLimit uint64) (uint64, error) {
 }
 
 // Check the ROCm version once, only if a candidate passes local checks.
+// Distinct UUIDs resolving to the same physical BDF are ambiguous:
+// none of them is reported, so one physical device is never
+// listed twice under different aliases.
 func amdCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmRoot string, statNode func(string) (deviceNode, error)) []connection.JobCapacityGPU {
 	if len(ids) == 0 || ctx.Err() != nil {
 		return nil
@@ -262,17 +268,30 @@ func amdCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmRoo
 			readings[g.UUID] = g
 		}
 	}
+	resolved := make(map[string]amdBinding, len(ids))
+	physicalCount := make(map[string]int, len(ids))
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		a, err := resolveAMDAt(id, drmRoot, statNode)
+		if err != nil {
+			continue
+		}
+		resolved[id] = a
+		physicalCount[a.BDF]++
+	}
 	var gpus []connection.JobCapacityGPU
 	versionChecked := false
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			break
 		}
-		free, err := amdFreeVRAM(readings[id], p.GPUIdleMemoryBytes)
-		if err != nil {
+		a, ok := resolved[id]
+		if !ok || physicalCount[a.BDF] != 1 {
 			continue
 		}
-		a, err := resolveAMDAt(id, drmRoot, statNode)
+		free, err := amdFreeVRAM(readings[id], p.GPUIdleMemoryBytes)
 		if err != nil {
 			continue
 		}

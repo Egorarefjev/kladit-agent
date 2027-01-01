@@ -14,6 +14,42 @@ import (
 	"github.com/Egorarefjev/kladit-agent/internal/connection"
 )
 
+func TestDrainResumePreservesSlotCount(t *testing.T) {
+	path := privateDir(t)
+	j, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := j.state.Generation
+	if err := j.setSlotCount(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.setDrainMode(Options{Drain: true}); err != nil {
+		t.Fatal(err)
+	}
+	j.logIndexed = true
+	if err := j.finishDrain(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.slotCount() != 2 || j.state.Drain != "complete" || j.state.Generation != generation {
+		t.Fatalf("completed drain lost slot_count/generation: %+v", j.state)
+	}
+	if err := j.setDrainMode(Options{Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	if j.draining() || j.slotCount() != 2 || j.state.Generation != generation {
+		t.Fatalf("resume changed slot_count/generation: %+v", j.state)
+	}
+}
+
 func TestDrainModePersistsAndGatesResume(t *testing.T) {
 	path := privateDir(t)
 	j, err := openJournal(path)
@@ -82,7 +118,7 @@ func TestDrainWaitsForTerminalAndLogACKs(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		acknowledge(t, j)
-		if _, err := j.advanceExit(); err != nil {
+		if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,7 +149,7 @@ func TestDrainBlockedTombstoneCannotCertifyCompletion(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		acknowledge(t, j)
-		if _, err := j.advanceExit(); err != nil {
+		if _, err := j.advanceExitRecord(j.slotRecord(0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -232,6 +268,7 @@ func TestDrainStopsRunningAndNeverStartsPreparing(t *testing.T) {
 	}
 	engine.mu.Lock()
 	engine.container = nil
+	clear(engine.containers)
 	engine.mu.Unlock()
 	poll(t, j, d, options)
 	j.logIndexed = true
@@ -246,7 +283,7 @@ func TestDrainStopsRunningAndNeverStartsPreparing(t *testing.T) {
 	if err := j2.setDrainMode(Options{Drain: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j2.tick(context.Background(), d2, opts, &a, true, nil); err != nil {
+	if err := j2.tickRecord(j2.slotRecord(0), context.Background(), d2, opts, &a, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()

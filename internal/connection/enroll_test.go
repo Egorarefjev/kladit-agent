@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,8 @@ func TestEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(filepath.Join(dir, "token"))
-	if info.Mode().Perm() != 0600 {
+	// Unix permission bits are not reported reliably on Windows.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatal("token permissions")
 	}
 	stored, _ := LoadToken(filepath.Join(dir, "token"))

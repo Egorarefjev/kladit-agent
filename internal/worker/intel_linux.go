@@ -86,7 +86,7 @@ func validIntelSelection(r *record) bool {
 	return !intel
 }
 
-func (j *journal) selectIntel(ctx context.Context, s jobSpec) error {
+func (j *journal) selectIntelRecord(r *record, ctx context.Context, s jobSpec) error {
 	if s.GPUUUID == nil || !strings.HasPrefix(*s.GPUUUID, "INTEL-") {
 		return nil
 	}
@@ -94,13 +94,16 @@ func (j *journal) selectIntel(ctx context.Context, s jobSpec) error {
 	if err != nil {
 		return err
 	}
-	if old := j.state.Current.Runtime.Intel; old != nil {
-		if *old != a {
+	if r != nil && r.Runtime != nil && r.Runtime.Intel != nil {
+		if *r.Runtime.Intel != a {
 			return fmt.Errorf("GPU_STATE_UNKNOWN")
 		}
 		return nil
 	}
-	j.state.Current.Runtime.Intel = &a
+	if r == nil || r.Runtime == nil {
+		return fmt.Errorf("GPU_STATE_UNKNOWN")
+	}
+	r.Runtime.Intel = &a
 	return j.save()
 }
 
@@ -142,12 +145,24 @@ func intelCapacityCards(ctx context.Context, p policy.Worker, ids []string, drmR
 	if !p.AllowIntelSharedGPU || len(ids) == 0 || ctx.Err() != nil {
 		return nil
 	}
+	discovered := inteldrm.Discover(ctx, drmRoot)
+	physicalCount := make(map[string]int, len(discovered))
+	for _, d := range discovered {
+		if d.Physical != "" {
+			physicalCount[d.Physical]++
+		}
+	}
 	var gpus []connection.JobCapacityGPU
-	for _, d := range inteldrm.Discover(ctx, drmRoot) {
+	for _, d := range discovered {
 		if ctx.Err() != nil {
 			break
 		}
 		if !slices.Contains(ids, d.ID) {
+			continue
+		}
+		// Different identities resolving to the same physical device
+		// are ambiguous: report none of them.
+		if d.Physical == "" || physicalCount[d.Physical] != 1 {
 			continue
 		}
 		if _, err := bindIntel(ctx, d, drmRoot, charRoot, "/dev/dri", statNode); err != nil {

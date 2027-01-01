@@ -16,7 +16,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: test -z "$(gofmt -l cmd internal)"
+      - name: Check Go formatting
+        run: |
+          files=$(gofmt -l cmd internal)
+          if [ -n "$files" ]; then
+            gofmt -d cmd internal
+            exit 1
+          fi
       - run: go test -race ./...
       - run: go vet ./...
       - name: Native Docker runner

@@ -74,13 +74,44 @@ func openJournal(path string) (*journal, error) {
 		j.state = journalState{Version: 1, Generation: fmt.Sprintf("%x-%x-%x-%x-%x", generation[:4], generation[4:6], generation[6:8], generation[8:10], generation[10:])}
 		err = j.save()
 	}
-	if err != nil || j.state.Version != 1 || !validDrainState(j.state) || !connection.ValidJobIdentity(j.state.Generation) {
+	if err != nil || (j.state.Version != 1 && j.state.Version != 2) || !validDrainState(j.state) || !connection.ValidJobIdentity(j.state.Generation) {
 		j.Close()
 		return nil, fmt.Errorf("invalid worker journal; reconciliation required")
+	}
+	if j.state.Version == 1 && len(j.state.Slots) > 0 {
+		j.Close()
+		return nil, fmt.Errorf("unknown worker state; reconciliation required")
 	}
 	if j.state.Current != nil && !validRecord(j.state.Current, j.state.Generation) {
 		j.Close()
 		return nil, fmt.Errorf("unknown worker state; reconciliation required")
+	}
+	seenAttempts := map[string]bool{}
+	seenGPUs := map[string]bool{}
+	for _, r := range j.allRecords() {
+		if seenAttempts[r.Assignment.AttemptID] || !validRecord(r, j.state.Generation) {
+			j.Close()
+			return nil, fmt.Errorf("unknown worker state; reconciliation required")
+		}
+		seenAttempts[r.Assignment.AttemptID] = true
+		var spec jobSpec
+		if json.Unmarshal(r.Assignment.Spec, &spec) == nil && spec.GPUUUID != nil {
+			if seenGPUs[*spec.GPUUUID] {
+				j.Close()
+				return nil, fmt.Errorf("unknown worker state; reconciliation required")
+			}
+			seenGPUs[*spec.GPUUUID] = true
+		}
+	}
+	if j.state.SlotCount != 0 && !connection.ValidSlotRange(0, j.state.SlotCount) {
+		j.Close()
+		return nil, fmt.Errorf("unknown worker state; reconciliation required")
+	}
+	for slot, r := range j.state.Slots {
+		if r == nil || slot < 1 || slot >= j.slotCount() {
+			j.Close()
+			return nil, fmt.Errorf("unknown worker state; reconciliation required")
+		}
 	}
 	return j, nil
 }
@@ -118,12 +149,47 @@ func (j *journal) readOwned(name string, value any, uid uint32) error {
 	return nil
 }
 
-func (j *journal) write(name string, value any) error {
+func encodeJournalValue(value any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false) // This private JSON file is never embedded in HTML.
-	err := encoder.Encode(value)
-	data := encoded.Bytes()
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
+}
+
+func (j *journal) wouldExceedJournalLimit(candidate journalState) bool {
+	data, err := encodeJournalValue(candidate)
+	return err != nil || len(data) > journalByteLimit
+}
+
+func (j *journal) candidateStateWith(slot int, r *record) journalState {
+	candidate := j.state
+	if candidate.Slots != nil {
+		slots := make(map[int]*record, len(candidate.Slots)+1)
+		for k, v := range candidate.Slots {
+			slots[k] = v
+		}
+		candidate.Slots = slots
+	}
+	if slot == 0 {
+		candidate.Current = r
+	} else {
+		if candidate.Slots == nil {
+			candidate.Slots = map[int]*record{}
+		}
+		candidate.Slots[slot] = r
+	}
+	candidate.Version = 1
+	if len(candidate.Slots) > 0 {
+		candidate.Version = 2
+	}
+	return candidate
+}
+
+func (j *journal) write(name string, value any) error {
+	data, err := encodeJournalValue(value)
 	if err != nil || len(data) > journalByteLimit {
 		return fmt.Errorf("worker journal exceeds its bound")
 	}
@@ -156,7 +222,10 @@ func (j *journal) write(name string, value any) error {
 	return dir.Sync()
 }
 
-func (j *journal) save() error  { return j.write("state.json", j.state) }
+func (j *journal) save() error {
+	j.state.Version = j.journalVersion()
+	return j.write("state.json", j.state)
+}
 func (j *journal) Close() error { return errors.Join(j.lock.Close(), j.root.Close()) }
 
 const (

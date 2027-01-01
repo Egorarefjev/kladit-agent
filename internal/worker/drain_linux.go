@@ -7,7 +7,7 @@ func validDrainState(state journalState) bool {
 	case "", "requested":
 		return true
 	case "complete":
-		return state.Current == nil
+		return state.Current == nil && len(state.Slots) == 0
 	default:
 		return false
 	}
@@ -19,7 +19,7 @@ func (j *journal) setDrainMode(options Options) error {
 		if j.state.Drain == "" {
 			return nil
 		}
-		if j.state.Drain != "complete" || j.state.Current != nil {
+		if j.state.Drain != "complete" || j.anyActive() {
 			return fmt.Errorf("resume requires a completed worker drain")
 		}
 		j.state.Drain = ""
@@ -34,7 +34,7 @@ func (j *journal) setDrainMode(options Options) error {
 
 // Caller also requires no sync/log/read operation in flight. Nothing force-releases a slot.
 func (j *journal) finishDrain(backendIdle bool) error {
-	if j.state.Drain != "requested" || !backendIdle || j.state.Current != nil || !j.logIndexed || len(j.logQueue) != 0 || j.drainLogBlocked {
+	if j.state.Drain != "requested" || !backendIdle || j.anyActive() || !j.logIndexed || len(j.logQueue) != 0 || j.drainLogBlocked {
 		return nil
 	}
 	j.state.Drain = "complete"

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -60,7 +61,13 @@ func LoadToken(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || (info.Mode().Perm() != 0600 && info.Mode().Perm() != 0400) {
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("agent token must be a private regular file (mode 0600 or 0400)")
+	}
+	// Unix permission bits are enforced on Linux (the deployment target).
+	// Windows does not report them reliably, so only the regular-file
+	// check applies there; Linux behavior is unchanged.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 && info.Mode().Perm() != 0400 {
 		return "", fmt.Errorf("agent token must be a private regular file (mode 0600 or 0400)")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 4097))

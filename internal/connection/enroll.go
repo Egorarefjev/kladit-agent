@@ -34,23 +34,23 @@ func Enroll(ctx context.Context, endpoint string, input io.Reader, directory, ag
 	if err != nil {
 		return fmt.Errorf("cannot create machine token file")
 	}
-	defer secret.Close()
 	complete := false
 	defer func() {
 		if !complete {
 			os.Remove(secret.Name())
 		}
 	}()
+	defer secret.Close()
 	config, err := os.OpenFile(filepath.Join(directory, "connection.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("cannot create connection config")
 	}
-	defer config.Close()
 	defer func() {
 		if !complete {
 			os.Remove(config.Name())
 		}
 	}()
+	defer config.Close()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{"version":1}`))
 	if err != nil {
 		return fmt.Errorf("invalid enrollment endpoint")

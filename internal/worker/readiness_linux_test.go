@@ -121,7 +121,7 @@ func TestQueueHistoryBoundAtTerminalACK(t *testing.T) {
 			if j.prepareQueueSync(&request, io.Discard) {
 				t.Fatal("active attempt advertised capacity")
 			}
-			if err := j.emit("failed", "PREPARATION_FAILED", nil); err != nil {
+			if err := j.emitRecord(j.slotRecord(0), "failed", "PREPARATION_FAILED", nil); err != nil {
 				t.Fatal(err)
 			}
 			if j.prepareQueueSync(&request, io.Discard) {

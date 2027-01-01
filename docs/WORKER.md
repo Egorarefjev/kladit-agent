@@ -62,9 +62,27 @@ The separate worker policy is deny-by-default and reloaded before every sync/sta
   "min_free_disk_bytes": 1073741824,
   "min_free_memory_bytes": 67108864,
   "gpus": [],
-  "gpu_idle_memory_bytes": 0
+  "gpu_idle_memory_bytes": 0,
+  "max_parallel_gpu_jobs": 2
 }
 ```
+
+`max_parallel_gpu_jobs` is optional. Absence means `1`; only an integer in
+`1..16` is accepted — explicit `0` and `null` fail closed. It is a local
+owner consent only: the server cannot raise it. Parallel use is capped by
+the number of unique allowlisted physical GPUs and by `limits`, which stay
+per-job limits and a total machine ceiling — never multiplied by the number
+of cards or slots. Each launch occupies one physical GPU exclusively.
+Parallelism applies only to GPU work in `pinned` and `pool` queues;
+Direct and CPU-only launches are supported on v1 workers only. A worker
+finishes its current v1 job before upgrading. After the first successful
+v2 sync, the API refuses v1 for this generation. The worker persists that
+choice across restarts and drain. Reducing the limit to one pauses new GPU
+assignments on an upgraded worker. It does not restore CPU scheduling.
+Steps of one group stay sequential. See the `sync-v2` contract in
+`docs/fixtures/parallel-gpu-v2.json`. `worker --check` reports the effective
+`effective_parallel_slots` (clamped to at least 1) after preflight; enabling the field alone does not issue parallel
+work until the backend supports `sync-v2`.
 
 Limits, safe integers, unknown fields, duplicate keys and oversized policy fail closed.
 At most 16 unique GPU UUIDs are allowed. Idle GPU memory allowance is local and capped
@@ -102,7 +120,9 @@ Inspect the image cache before create, pin the resolved image ID, and verify con
 image, labels and the effective container resource/security profile before adopting
 an existing container. A cache miss starts one background pull per attempt, generation
 and digest, owned by the supervisor loop on a separate client bounded by min(5 minutes,
-the remaining prepare deadline); ticks, sync and stop observation never block on it. The
+the remaining prepare deadline); ticks, sync and stop observation never block on it. Each
+attempt has its own pending pull, cancel, outcome and completed result: cancelling or
+settling one attempt never cancels or arms another attempt's pull. The
 pull progress stream is parsed line by line with 64 KiB per line and 16 MiB total; an
 explicit image denial inside HTTP 200 fails the attempt as IMAGE_UNAVAILABLE, while an
 empty, broken, oversized or transient stream retries at most twice, after 2s and 8s,
@@ -126,7 +146,11 @@ backend chunk delivery is described below. Bind output has no hard disk quota.
 Assignment persistence precedes `preparing` seq 1. Nonterminal ACK marks that report
 confirmed without discarding the active record. Start additionally requires owner
 permission, the same assignment, a preparing ACK, a fresh start permit, an unexpired
-preparation deadline and a fresh local policy/preflight. Immediately before the
+preparation deadline and a fresh local policy/preflight. The GPU reservation is
+rechecked immediately before start, excluding the attempt's own reserve exactly once;
+a neighbouring attempt reserving the same GPU blocks start, while a different GPU
+does not. Before signalling a container, its full ID, image and identity labels are
+rechecked against the persisted attempt. Immediately before the
 single Docker start call, persist `start_intent`, container ID and a provisional
 local deadline. The observed Docker start timestamp later fixes the runtime deadline.
 
@@ -146,6 +170,11 @@ file fsync, atomic rename and directory fsync. Each JSON record is capped at 256
 including the bounded wire spec, local bindings, runtime metadata and pending log chunk.
 HTML escaping is disabled for these private JSON files; wire/policy limits are unchanged.
 Missing or corrupt state never creates a new generation.
+Journal `version` 1 stores only the exclusive `Current` slot 0; `version` 2
+is written only while a non-zero slot is active and demotes to 1 when the
+last non-zero slot is freed. An older binary rejects a version-2 journal
+instead of starting from an empty one; maintenance accepts completed drains
+in either version.
 Update/uninstall require completed drain and a retained maintenance lease.
 
 ## Queue readiness
@@ -172,6 +201,36 @@ The worker checks the same bounds again when accepting a new assignment. Reachin
 a limit leaves reports, ACKs, log delivery and result reads available under their
 usual permissions. Preserve the journal and reconcile the generation with the
 operator before retirement. Deleting history can defeat replay protection.
+For `sync-v2`, a late ACK or replayed assignment for an attempt whose terminal
+ACK already freed its slot is a no-op: it does not reactivate the completed
+attempt or stop the attempt now occupying the slot. A `sync-v2` HTTP `404`
+before the first successful v2 response and with no active reserves indicates unavailability: the supervisor falls back
+to single-slot `sync` for the rest of that Run, even if a v1 assignment
+later becomes active, and durably resets `slot_count` to `1` only while
+no slot is active. With any active slot it stays on
+`sync-v2` and fails closed; transient `408`/`429`/`503` responses are
+retried, not treated as unavailability. A free parallel slot advertises
+`slot_ready` only when a fresh capacity probe succeeds, so a failed or
+unreliable probe never issues new parallel work.
+
+## Parallel GPU end-to-end verification
+
+The parallel path is verified end-to-end with a real `Run` supervisor, a
+stateful fake `sync-v2` backend, a fake Docker engine, synthetic idle
+`nvidia-smi` rows, and controlled container exits. The test checks that
+two slots run concurrently on distinct physical GPUs, that a candidate
+for an occupied GPU or over the fresh remaining budget is not issued,
+that a late cancel stops only its addressed slot, that restart preserves
+the generation, `slot_count`, and running records without re-starting,
+and that drain requires an idle pass over every slot. Synthetic GPUs and
+fake Docker do not prove behaviour on real NVIDIA/AMD hardware; real
+hardware, Docker, and host reboot/recovery checks remain required before
+production use.
+
+Safe rollback stays drain → `worker --maintenance-check` → update.
+Older binaries reject a version-2 journal instead of starting from an
+empty one, so a downgrade after parallel slots were active requires the
+drained state described above, not a state-file edit.
 
 ## Pool capacity
 
@@ -179,14 +238,22 @@ operator before retirement. Deleting history can defeat replay protection.
 sync with `capacity_requested: true`; the worker then attaches the optional capacity
 block to the next suitable idle sync: current policy allows execution, the general
 preflight passed and the Current journal is empty. Values come from the request-time
-policy snapshot and the host: CPU is the policy quota bounded by the available
-processors, memory the policy limit bounded by RAM actually available past the local
-free-memory threshold, timeout the policy maximum. `gpus` lists at most 16 allowlisted
+policy snapshot and the host: CPU is `min(policy quota, available processors in
+millis)` minus the reserved CPU quotas of active attempts, memory is the smaller of
+the policy remainder (limit minus full quotas) and host `MemAvailable` past
+`min_free_memory_bytes` minus the not-yet-consumed quota reserve (the full quota
+when no reliable measurement exists, so current RSS is not subtracted twice),
+timeout the policy maximum. For parallel `sync-v2` the same formula is applied
+fresh to each new issuance from one snapshot of reserves and
+`accounted_attempt_ids`. `gpus` lists at most 16 allowlisted
 NVIDIA/AMD cards that pass the same idle, identity, device, process and ROCm checks the
 runner applies before create and start, plus Intel shared cards that require the
 explicit `allow_intel_shared_gpu` opt-in and pass the runner's Intel resolution; their
 `free_vram_bytes` is always null — never a measured zero — and the block promises no
-exclusivity for them. A failing, busy, duplicated or unverified card is skipped alone
+exclusivity for them. Reserved GPUs are excluded before probing, and different
+render nodes/aliases of one physical device are never reported as separate free
+cards; an ambiguous physical identity reports none of its aliases. A failing, busy,
+duplicated or unverified card is skipped alone
 while CPU and the remaining reliable cards stay; all probes share one deadline inside
 the sync task.
 Unreliable CPU/RAM data or no room inside the 16 KiB request bound skips the whole
@@ -240,7 +307,8 @@ storage (at most 8 MiB raw pending bytes, plus bounded specs/cursors/JSON overhe
 
 One log task at a time runs independently from sync and local TERM/KILL observation.
 Collection has a two-second budget, upload ten seconds; uploads are at most one per
-second. Transient/429 failures use capped backoff and bounded Retry-After. Local
+second. Retry/backoff is tracked per attempt, so one attempt's transient/429
+failure does not delay another attempt's upload. Local
 policy is checked before both collection and upload. Owner disable can still drain
 already assigned logs; local execute denial suppresses log data. Upload 401/403
 also triggers local cleanup. Gap/conflict/expired/permanent log rejections retain a
@@ -426,7 +494,10 @@ revocation leave drain incomplete. Interruption returns nonzero and preserves th
 A completed drain is fsynced before successful exit; completed normal restarts stay
 inactive without contacting the API. Only explicit --resume clears a completed latch;
 it refuses requested/incomplete drain, is idempotent after resume, and preserves the
-generation/tombstones/results. Resume does not override local policy or owner disable.
+generation, `slot_count`, tombstones and results. Resume does not override local
+policy or owner disable. Drain completion also requires an idle sync for every
+slot in one pass; a single slot's idle response never certifies the backend
+as idle.
 
 Do not run a second supervisor alongside the service: it cannot acquire the lock.
 To request drain, configure the existing worker unit's ExecStart override and restart
@@ -453,7 +524,8 @@ Root update/uninstall scripts share the binary-directory flock (FD 9), then acqu
 journal .lock on FD 8. The inherited descriptor is checked by the new binary's internal
 `worker --maintenance-check`: root only, expected static kladit-worker UID, private
 0700 state directory, single-link 0600 files, matching lock inode, strict bounded
-journal and completed durable drain with no current attempt. No credentials/network,
+journal, a `slot_count` in `1..16`, and completed durable drain with no current
+attempt. No credentials/network,
 state creation/write or generation reset. The caller retains the same open description
 through replacement/removal; the checker never unlocks it, fencing concurrent resume.
 

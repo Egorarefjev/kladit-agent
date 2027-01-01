@@ -20,7 +20,14 @@ type completion struct {
 // Completion is persisted independently of network ACKs, before a terminal report.
 // This runs only after durable, identity-checked Docker exit evidence; it never starts Docker.
 func (j *journal) completeOutput(ctx context.Context) error {
-	r := j.state.Current
+	for _, r := range j.allRecords() {
+		if err := j.completeOutputRecord(r, ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (j *journal) completeOutputRecord(r *record, ctx context.Context) error {
 	if r == nil || r.Runtime == nil || r.Runtime.Exit == nil || r.Runtime.Completion != nil || terminalState(r.Report.Event.State) {
 		return nil
 	}

@@ -18,15 +18,28 @@ type exitObservation struct {
 	OOMKilled  bool   `json:"oom_killed"`
 }
 
-func (j *journal) noteStop(reason string) error {
-	r := j.state.Current
+// noteStopAll stops every active record. Used for revocation and
+// permanent sync/control failures, where one slot alone is not enough.
+func (j *journal) noteStopAll(reason string) error {
+	for _, rec := range j.allRecords() {
+		if err := j.noteStopRecord(rec, reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (j *journal) noteStopRecord(r *record, reason string) error {
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) || r.Runtime.DesiredStop != "" {
 		return nil
 	}
 	r.Runtime.DesiredStop = reason
 	return j.save()
 }
-func (j *journal) control(a *connection.JobAssignment, enabled bool) error {
+func (j *journal) controlRecord(r *record, a *connection.JobAssignment, enabled bool) error {
+	// An acknowledged terminal replay can address the previous slot occupant.
+	if a != nil && r != nil && a.AttemptID != r.Assignment.AttemptID {
+		a = nil
+	}
 	reason := ""
 	if a != nil && a.CancelRequested {
 		reason = "CANCEL_REQUESTED"
@@ -41,19 +54,18 @@ func (j *journal) control(a *connection.JobAssignment, enabled bool) error {
 		}
 	}
 	if reason != "" {
-		return j.noteStop(reason)
+		return j.noteStopRecord(r, reason)
 	}
 	return nil
 }
-func (j *journal) stopped() bool {
-	r := j.state.Current
+func (j *journal) stoppedRecord(r *record) bool {
 	return r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) || r.Runtime.Exit != nil || r.Runtime.Phase == "exited" || r.Runtime.Phase == "stopped_before_start"
 }
 
-// enforce is local: no API request/ACK can delay its deadline or cleanup checks.
-// Only a full ID with matching identity labels and image is ever signalled.
-func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo, allowed bool) error {
-	r := j.state.Current
+// enforceRecord is local: no API request/ACK can delay its deadline or
+// cleanup checks. Only a full ID with matching identity labels and image
+// is ever signalled.
+func (j *journal) enforceRecord(r *record, ctx context.Context, d *dockerClient, c *containerInfo, allowed bool) error {
 	if r == nil || r.Runtime == nil || terminalState(r.Report.Event.State) {
 		return nil
 	}
@@ -70,10 +82,10 @@ func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo
 		started, e1 := time.Parse(time.RFC3339Nano, c.State.StartedAt)
 		finished, e2 := time.Parse(time.RFC3339Nano, c.State.FinishedAt)
 		if e1 != nil || e2 != nil || started.IsZero() || finished.Before(started) || c.State.ExitCode < 0 || c.State.ExitCode > 255 {
-			return j.markUnknown("EXIT_STATE_UNKNOWN")
+			return j.markUnknownRecord(r, "EXIT_STATE_UNKNOWN")
 		}
 		if run.StartedAt != "" && run.StartedAt != c.State.StartedAt {
-			return j.markUnknown("CONTAINER_START_CHANGED")
+			return j.markUnknownRecord(r, "CONTAINER_START_CHANGED")
 		}
 		run.Exit = &exitObservation{StartedAt: c.State.StartedAt, FinishedAt: c.State.FinishedAt, ExitCode: c.State.ExitCode, OOMKilled: c.State.OOMKilled}
 		return j.save() // Preserve observed exit before considering a late cancellation.
@@ -89,10 +101,10 @@ func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo
 	if !missing && c.State.Status == "running" && run.Deadline != "" {
 		started, err := time.Parse(time.RFC3339Nano, c.State.StartedAt)
 		if err != nil || started.IsZero() || run.TimeoutSeconds == 0 {
-			return j.markUnknown("START_OUTCOME_UNKNOWN")
+			return j.markUnknownRecord(r, "START_OUTCOME_UNKNOWN")
 		}
 		if run.StartedAt != "" && run.StartedAt != c.State.StartedAt {
-			return j.markUnknown("CONTAINER_START_CHANGED")
+			return j.markUnknownRecord(r, "CONTAINER_START_CHANGED")
 		}
 		deadline := started.Add(time.Duration(run.TimeoutSeconds) * time.Second)
 		if !now.Before(deadline) {
@@ -116,6 +128,11 @@ func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo
 	if missing || c.State.Status != "running" {
 		return nil
 	} // Missing/ambiguous execution never frees the slot.
+	// Full identity re-check immediately before signalling: never signal
+	// a container whose ID, image or labels do not match this record.
+	if !ownsContainer(r, c) {
+		return j.markUnknownRecord(r, "CONTAINER_IDENTITY_MISMATCH")
+	}
 	if run.TermSentAt == "" {
 		run.TermSentAt = now.UTC().Format(time.RFC3339Nano)
 		if err := j.save(); err != nil {
@@ -139,8 +156,7 @@ func (j *journal) enforce(ctx context.Context, d *dockerClient, c *containerInfo
 
 // advanceExit alone reports durable exit evidence recorded by enforce, including
 // after restart or while offline. Each transition waits for the previous event ACK.
-func (j *journal) advanceExit() (bool, error) {
-	r := j.state.Current
+func (j *journal) advanceExitRecord(r *record) (bool, error) {
 	if r == nil || r.Runtime == nil {
 		return false, nil
 	}
@@ -157,27 +173,27 @@ func (j *journal) advanceExit() (bool, error) {
 			started, _ := time.Parse(time.RFC3339Nano, run.StartedAt)
 			run.Deadline = started.Add(time.Duration(run.TimeoutSeconds) * time.Second).UTC().Format(time.RFC3339Nano)
 			run.Phase = "running"
-			return true, j.emit("running", "", nil)
+			return true, j.emitRecord(r, "running", "", nil)
 		}
 		if r.Report.Event.State != "finalizing" {
 			run.Phase = "exited"
 			c := &containerInfo{}
 			c.State.ExitCode = run.Exit.ExitCode
 			c.State.OOMKilled = run.Exit.OOMKilled
-			return true, j.emit("finalizing", run.StopReason, c)
+			return true, j.emitRecord(r, "finalizing", run.StopReason, c)
 		}
 		if run.Completion == nil {
 			return true, nil
 		}
 		state, reason := completionOutcome(r)
-		return true, j.emit(state, reason, nil)
+		return true, j.emitRecord(r, state, reason, nil)
 	}
 	if run.StopReason != "" {
 		state := "cancelled"
 		if run.StopReason == "TIMEOUT" || run.StopReason == "PREPARATION_TIMEOUT" {
 			state = "timed_out"
 		}
-		return true, j.emit(state, run.StopReason, nil)
+		return true, j.emitRecord(r, state, run.StopReason, nil)
 	}
 	return true, nil
 }

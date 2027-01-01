@@ -71,7 +71,7 @@ func TestInputSelectionPinsIdentityAndRejectsUnsafeSources(t *testing.T) {
 	if _, err := parseSpec(a, p); err != nil {
 		t.Fatal("allowed input spec denied", err)
 	}
-	if err := j.selectInput(options, p, spec); err != nil {
+	if err := j.selectInputRecord(j.slotRecord(0), options, p, spec); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.save(); err != nil {
@@ -103,7 +103,7 @@ func TestInputSelectionPinsIdentityAndRejectsUnsafeSources(t *testing.T) {
 		t.Fatal("recursive input adopted")
 	}
 	p.Inputs["dataset"] = datasetFixture(t)
-	if err := j.selectInput(options, p, spec); err == nil {
+	if err := j.selectInputRecord(j.slotRecord(0), options, p, spec); err == nil {
 		t.Fatal("remapped input adopted")
 	}
 	p.Inputs["dataset"] = source
@@ -114,7 +114,7 @@ func TestInputSelectionPinsIdentityAndRejectsUnsafeSources(t *testing.T) {
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.selectInput(options, p, spec); err == nil {
+	if err := j.selectInputRecord(j.slotRecord(0), options, p, spec); err == nil {
 		t.Fatal("replacement inode adopted")
 	}
 	for _, path := range []string{"/etc/ssh", "/run/credentials", "/", options.StatePath, filepath.Dir(options.StatePath), "/tmp/data"} {
@@ -127,7 +127,7 @@ func TestInputSelectionPinsIdentityAndRejectsUnsafeSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(p.Inputs["dataset"])
-	if err := j.selectInput(options, p, spec); err == nil {
+	if err := j.selectInputRecord(j.slotRecord(0), options, p, spec); err == nil {
 		t.Fatal("symlink input accepted")
 	}
 }
@@ -141,7 +141,7 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 	assignInput(t, j, &a, "dataset")
 	allowInput(t, options, datasetFixture(t))
 	engine.fault = "create-response"
-	if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
+	if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, &a, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	j.Close()
@@ -152,7 +152,7 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 	}
 	// One tick starts the adopted created container; the next inspects its start.
 	for i := 0; i < 2; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
+		if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,7 +166,7 @@ func TestInputLostCreateRecoveryAndPolicyRevocation(t *testing.T) {
 		t.Fatal("compute repeated")
 	}
 	allowInput(t, options, datasetFixture(t))
-	if err := j.tick(context.Background(), d, options, nil, false, nil); err != nil {
+	if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if j.state.Current.Runtime.StopReason != "EXECUTION_DISABLED" {
@@ -190,7 +190,7 @@ func TestInputValidationPreservesRejectedSpecReplay(t *testing.T) {
 	if _, err := parseSpec(a, p); err == nil {
 		t.Fatal("malformed spec accepted")
 	}
-	if err := j.emit("failed", "INVALID_JOB_SPEC", nil); err != nil {
+	if err := j.emitRecord(j.slotRecord(0), "failed", "INVALID_JOB_SPEC", nil); err != nil {
 		t.Fatal(err)
 	}
 	pending := j.state.Current.Report
@@ -205,5 +205,45 @@ func TestInputValidationPreservesRejectedSpecReplay(t *testing.T) {
 	acknowledge(t, j)
 	if j.state.Current != nil {
 		t.Fatal("rejection ACK did not free slot")
+	}
+}
+
+func TestInputBindingIsPerRecord(t *testing.T) {
+	j, options, a := runnerFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	source := datasetFixture(t)
+	p := allowInput(t, options, source)
+	spec := assignInput(t, j, &a, "dataset")
+	if err := j.selectInputRecord(j.slotRecord(0), options, p, spec); err != nil {
+		t.Fatal(err)
+	}
+	first := *j.slotRecord(0).Runtime.Input
+	// A second record using the same read-only input pins its own binding;
+	// the first binding must not be mutated or shared by pointer.
+	second := &record{Assignment: a, Runtime: &execution{Phase: "preparing"}}
+	j.setSlotRecord(1, second)
+	if err := j.selectInputRecord(second, options, p, spec); err != nil {
+		t.Fatal(err)
+	}
+	if *j.slotRecord(0).Runtime.Input != first || *second.Runtime.Input != first {
+		t.Fatal("second pinning changed the first record binding")
+	}
+	if j.slotRecord(0).Runtime.Input == second.Runtime.Input {
+		t.Fatal("records share the same input binding pointer")
+	}
+	// Replacing the directory fails only the second record's re-check;
+	// the first record's pinned binding is untouched.
+	if err := os.Rename(source, source+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(source + "-old")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.selectInputRecord(second, options, p, spec); err == nil {
+		t.Fatal("replacement adopted by second record")
+	}
+	if *j.slotRecord(0).Runtime.Input != first {
+		t.Fatal("failed re-check of second record mutated first binding")
 	}
 }

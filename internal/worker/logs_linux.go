@@ -261,7 +261,7 @@ func runLogTask(ctx context.Context, d *dockerClient, client *connection.Client,
 }
 
 func (j *journal) attemptRecord(id string) (*record, error) {
-	if r := j.state.Current; r != nil && r.Assignment.AttemptID == id {
+	if r := j.recordByAttempt(id); r != nil {
 		return r, nil
 	}
 	var r record
@@ -279,7 +279,7 @@ func (j *journal) saveLogs(result logResult) error {
 		return err
 	}
 	r.Logs = &result.logs
-	if r == j.state.Current {
+	if j.recordByAttempt(result.attempt) != nil {
 		return j.save()
 	}
 	return j.write(".done-"+result.attempt+".json", r)
@@ -315,7 +315,7 @@ func (j *journal) nextLogRecord() (*record, error) {
 		}
 		j.logIndexed = true
 	}
-	if r := j.state.Current; r != nil {
+	for _, r := range j.allRecords() {
 		j.queueLogs(r.Assignment.AttemptID)
 	}
 	for range min(len(j.logQueue), 16) {

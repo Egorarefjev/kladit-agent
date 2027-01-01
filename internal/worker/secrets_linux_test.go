@@ -60,7 +60,7 @@ func TestSecretBindingPrivateMountAndRestart(t *testing.T) {
 	if _, err := parseSpec(a, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.selectSecrets(options, p, spec); err != nil {
+	if err := j.selectSecretsRecord(j.slotRecord(0), options, p, spec); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.save(); err != nil {
@@ -90,7 +90,7 @@ func TestSecretBindingPrivateMountAndRestart(t *testing.T) {
 	if err := os.WriteFile(source, []byte("rotated-in-place"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.selectSecrets(options, p, spec); err == nil || err.Error() != "SECRET_CHANGED" {
+	if err := j.selectSecretsRecord(j.slotRecord(0), options, p, spec); err == nil || err.Error() != "SECRET_CHANGED" {
 		t.Fatal("rotation silently adopted", err)
 	}
 	p.Secrets["api-key"] = source + "-replacement"
@@ -98,7 +98,7 @@ func TestSecretBindingPrivateMountAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(p.Secrets["api-key"])
-	if err := j.selectSecrets(options, p, spec); err == nil {
+	if err := j.selectSecretsRecord(j.slotRecord(0), options, p, spec); err == nil {
 		t.Fatal("remapping adopted")
 	}
 }
@@ -131,7 +131,7 @@ func TestSecretDeniedFilesAndInputOverlap(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := j.selectSecrets(options, p, spec); err == nil || strings.Contains(err.Error(), source) || strings.Contains(err.Error(), secretCanary) {
+			if err := j.selectSecretsRecord(j.slotRecord(0), options, p, spec); err == nil || strings.Contains(err.Error(), source) || strings.Contains(err.Error(), secretCanary) {
 				t.Fatal("unsafe source accepted or reflected")
 			}
 		})
@@ -141,7 +141,7 @@ func TestSecretDeniedFilesAndInputOverlap(t *testing.T) {
 	p, source := allowSecret(t, options)
 	spec := assignInput(t, j, &a, "dataset")
 	p.Inputs = map[string]string{"dataset": filepath.Dir(source)}
-	if err := j.selectInput(options, p, spec); err == nil {
+	if err := j.selectInputRecord(j.slotRecord(0), options, p, spec); err == nil {
 		t.Fatal("input exposed an allowlisted secret")
 	}
 	spec = assignSecretRefs(t, j, &a, "api-key", "api-key")
@@ -159,7 +159,7 @@ func TestSecretValidationRetainsMalformedRejection(t *testing.T) {
 	j.state.Current.Assignment.Spec = a.Spec
 	j.state.Current.Assignment.SpecHash = a.SpecHash
 	j.state.Current.Report.SpecHash = a.SpecHash
-	if err := j.emit("failed", "INVALID_JOB_SPEC", nil); err != nil {
+	if err := j.emitRecord(j.slotRecord(0), "failed", "INVALID_JOB_SPEC", nil); err != nil {
 		t.Fatal(err)
 	}
 	j.Close()
@@ -182,7 +182,7 @@ func TestSecretRevocationStopsWithoutReportACK(t *testing.T) {
 	assignSecretRefs(t, j, &a, "api-key")
 	p, _ := allowSecret(t, options)
 	for i := 0; i < 2; i++ {
-		if err := j.tick(context.Background(), d, options, &a, true, nil); err != nil {
+		if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, &a, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -195,7 +195,7 @@ func TestSecretRevocationStopsWithoutReportACK(t *testing.T) {
 	if err := os.WriteFile(options.PolicyPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.tick(context.Background(), d, options, nil, false, nil); err != nil {
+	if err := j.tickRecord(j.slotRecord(0), context.Background(), d, options, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if j.state.Current.Runtime.StopReason != "EXECUTION_DISABLED" || j.state.Current.Report != pending {
@@ -206,5 +206,37 @@ func TestSecretRevocationStopsWithoutReportACK(t *testing.T) {
 	engine.mu.Unlock()
 	if starts != 1 || terms != 1 {
 		t.Fatal("revocation repeated compute or did not stop it")
+	}
+}
+
+func TestSecretBindingIsPerRecord(t *testing.T) {
+	j, options, a := runnerFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	p, source := allowSecret(t, options)
+	spec := assignSecretRefs(t, j, &a, "api-key")
+	if err := j.selectSecretsRecord(j.slotRecord(0), options, p, spec); err != nil {
+		t.Fatal(err)
+	}
+	first := j.slotRecord(0).Runtime.Secrets
+	// A second record using the same secret pins its own binding; the
+	// first binding must not be mutated or shared by pointer.
+	second := &record{Assignment: a, Runtime: &execution{Phase: "preparing"}}
+	j.setSlotRecord(1, second)
+	if err := j.selectSecretsRecord(second, options, p, spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Runtime.Secrets) != len(first) || second.Runtime.Secrets[0] != first[0] {
+		t.Fatal("second record did not pin the same secret identity")
+	}
+	// Rotating the file fails only the second record's re-check; the
+	// first record's pinned binding is untouched.
+	if err := os.WriteFile(source, []byte("rotated-in-place"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.selectSecretsRecord(second, options, p, spec); err == nil || err.Error() != "SECRET_CHANGED" {
+		t.Fatal("rotation adopted by second record", err)
+	}
+	if len(j.slotRecord(0).Runtime.Secrets) != len(first) || j.slotRecord(0).Runtime.Secrets[0] != first[0] {
+		t.Fatal("failed re-check of second record mutated first binding")
 	}
 }
