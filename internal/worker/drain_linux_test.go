@@ -268,6 +268,7 @@ func TestDrainStopsRunningAndNeverStartsPreparing(t *testing.T) {
 	}
 	engine.mu.Lock()
 	engine.container = nil
+	clear(engine.containers)
 	engine.mu.Unlock()
 	poll(t, j, d, options)
 	j.logIndexed = true

@@ -24,7 +24,6 @@
         "enabled": true,
         "slot": 0,
         "slot_count": 2,
-        "slot_ready": true,
         "ack": null,
         "assignment": null
       }
@@ -55,7 +54,6 @@
         "enabled": true,
         "slot": 1,
         "slot_count": 2,
-        "slot_ready": false,
         "ack": { "attempt_id": "12345678-1234-4234-8234-123456789def", "seq": 1 },
         "assignment": null
       }
@@ -87,7 +85,6 @@
         "enabled": true,
         "slot": 1,
         "slot_count": 2,
-        "slot_ready": true,
         "ack": null,
         "assignment": null
       },
@@ -113,7 +110,6 @@
         "enabled": true,
         "slot": 1,
         "slot_count": 2,
-        "slot_ready": true,
         "ack": null,
         "assignment": {
           "slot": 1,
@@ -150,7 +146,6 @@
         "enabled": true,
         "slot": 0,
         "slot_count": 1,
-        "slot_ready": true,
         "ack": null,
         "assignment": null
       },

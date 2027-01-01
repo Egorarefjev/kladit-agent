@@ -157,7 +157,6 @@ type JobsResponseV2 struct {
 	Enabled           bool                `json:"enabled"`
 	Slot              int                 `json:"slot"`
 	SlotCount         int                 `json:"slot_count"`
-	SlotReady         *bool               `json:"slot_ready"`
 	ACK               *JobACK             `json:"ack"`
 	Assignment        *JobAssignment      `json:"assignment"`
 }

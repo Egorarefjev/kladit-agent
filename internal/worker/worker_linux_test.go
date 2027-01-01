@@ -330,7 +330,7 @@ func TestSupervisorSyncV2VisitsSlotsSequentially(t *testing.T) {
 			return
 		}
 		slots <- request.Slot
-		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount})
 	}))
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)
@@ -398,7 +398,7 @@ func TestSupervisorPolicyReductionKeepsV2AndSlotCount(t *testing.T) {
 			return
 		}
 		seen <- observed{slot: request.Slot, count: request.SlotCount, ready: *request.SlotReady}
-		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount})
 	}))
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)
@@ -546,7 +546,7 @@ func TestSupervisorDrainRequiresFullV2Pass(t *testing.T) {
 		if request.Report != nil && terminalState(request.Report.Event.State) && request.Slot == 0 {
 			slot0Terminal.Store(true)
 		}
-		resp := connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady}
+		resp := connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount}
 		if request.Report != nil {
 			resp.ACK = &connection.JobACK{AttemptID: request.Report.AttemptID, Seq: request.Report.Event.Seq}
 		}
@@ -1168,7 +1168,7 @@ func TestSupervisorSyncV2OutagePreservesBothSlots(t *testing.T) {
 			t.Error("bad sync-v2 request")
 			return
 		}
-		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount})
 	}))
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)
@@ -1512,7 +1512,7 @@ func TestSupervisorFreeSlotCapacityProbeFailureAdvertisesNotReady(t *testing.T) 
 			t.Error("capacity probe failure advertised slot_ready or capacity")
 			return
 		}
-		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount, SlotReady: request.SlotReady})
+		json.NewEncoder(w).Encode(connection.JobsResponseV2{Version: 2, WorkerGeneration: request.WorkerGeneration, Slot: request.Slot, SlotCount: request.SlotCount})
 	}))
 	defer server.Close()
 	config, token := connectionFixture(t, root, server)

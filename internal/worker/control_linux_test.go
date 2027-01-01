@@ -193,6 +193,7 @@ func TestNaturalExitWinsLateCancelAndMissingContainerStaysUnknown(t *testing.T) 
 	defer j.Close()
 	f.mu.Lock()
 	f.container = nil
+	clear(f.containers)
 	f.mu.Unlock()
 	a.CancelRequested = true
 	if err := j.controlRecord(j.slotRecord(0), &a, true); err != nil {

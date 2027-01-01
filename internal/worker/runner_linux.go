@@ -365,7 +365,24 @@ func privateOutput(root *os.Root, path string) error {
 	return nil
 }
 
+// Capacity sent to the server is only a snapshot. Recheck the combined
+// reservations against current local policy before both create and start.
+func (j *journal) withinParallelLimits(p policy.Worker) bool {
+	if !j.hasNonZeroSlot() {
+		return true
+	}
+	reserved := reservedAttempts(j, p)
+	if len(reserved) > effectiveParallelSlots(p) {
+		return false
+	}
+	_, _, ok := remainingBudget(p, reserved)
+	return ok
+}
+
 func (j *journal) jobPreflightRecord(r *record, ctx context.Context, options Options, p policy.Worker, s jobSpec) error {
+	if !j.withinParallelLimits(p) {
+		return fmt.Errorf("JOB_LIMITS_DENIED")
+	}
 	if err := preflight(ctx, p, options.StatePath, options.DockerSocket); err != nil {
 		return err
 	}

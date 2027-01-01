@@ -250,13 +250,13 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 				image.Config.Volumes = map[string]json.RawMessage{"/unexpected": json.RawMessage(`{}`)}
 			}
 			json.NewEncoder(w).Encode(image)
-		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/containers/"):
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/json")
 			if c, ok := f.containers[name]; ok {
 				json.NewEncoder(w).Encode(c)
 				return
 			}
-			if f.container == nil {
+			if f.container == nil || len(f.containers) > 0 {
 				w.WriteHeader(404)
 				return
 			}
@@ -300,6 +300,7 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 				w.WriteHeader(409)
 				return
 			}
+			f.config = containerConfig{}
 			if json.NewDecoder(r.Body).Decode(&f.config) != nil {
 				t.Error("invalid config")
 			}
@@ -307,6 +308,9 @@ func fakeRunnerDocker(t *testing.T) (*dockerClient, string, *fakeEngine) {
 			if name != "" {
 				c = containerFixtureFor(name, f.config)
 				f.containers[name] = c
+				if len(f.containers) == 1 {
+					f.container = c
+				}
 			} else {
 				c = containerFixture(f.config)
 				f.container = c
@@ -1312,4 +1316,32 @@ func TestRunnerParallelUnacknowledgedTickIsByteStable(t *testing.T) {
 		t.Fatalf("redelivery restarted slot 1: %+v", f.startsByName)
 	}
 	f.mu.Unlock()
+}
+
+func TestParallelStartRechecksCombinedLimits(t *testing.T) {
+	j, options, _ := parallelFixture(t, "registry.example/jobs@sha256:"+strings.Repeat("a", 64))
+	defer j.Close()
+	p, err := policy.LoadWorker(options.PolicyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Limits.CPUMillis = 200
+	p.Limits.MemoryBytes = 64 << 20
+	if !j.withinParallelLimits(p) {
+		t.Fatal("two jobs at the exact limit must fit")
+	}
+	p.Limits.CPUMillis--
+	if j.withinParallelLimits(p) {
+		t.Fatal("combined CPU exceeded the local ceiling")
+	}
+	p.Limits.CPUMillis++
+	p.Limits.MemoryBytes--
+	if j.withinParallelLimits(p) {
+		t.Fatal("combined memory exceeded the local ceiling")
+	}
+	p.Limits.MemoryBytes++
+	p.MaxParallelGPUJobs = 1
+	if j.withinParallelLimits(p) {
+		t.Fatal("parallel permission was revoked")
+	}
 }

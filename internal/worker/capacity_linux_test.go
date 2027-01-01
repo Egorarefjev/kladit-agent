@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -237,14 +236,13 @@ func TestCapacitySnapshotIncludesAllPhases(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	p := capacityPolicy(1000, 4096, 100)
+	p := capacityPolicy(1200, 128<<20, 100)
+	p.GPUs = []string{"GPU-a"}
 	mk := func(attempt, phase string) *record {
-		a := connection.JobAssignment{JobID: "12345678-1234-4234-8234-123456789aaa", AttemptID: attempt, WorkerGeneration: j.state.Generation, Spec: json.RawMessage(`{"argv":["/bin/true"],"cpu_millis":400,"memory_bytes":1024,"gpu_uuid":"GPU-a","min_vram_bytes":1,"network":"none"}`), SpecHash: strings.Repeat("a", 64), AssignmentToken: strings.Repeat("b", 43), State: "assigned", PrepareDeadlineAt: time.Now().Add(10 * time.Minute)}
-		canonical, err := canonicalSpec(a.Spec)
+		a, err := e2eAssignment(j.state.Generation, attempt, "GPU-a", 400)
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.SpecHash = fmt.Sprintf("%x", sha256.Sum256(canonical))
 		r := &record{Assignment: a, Runtime: &execution{Phase: phase}}
 		return r
 	}
@@ -259,7 +257,7 @@ func TestCapacitySnapshotIncludesAllPhases(t *testing.T) {
 		t.Fatalf("snapshot must include all phases: reserved=%+v ids=%v", reserved, ids)
 	}
 	for i, r := range reserved {
-		if r.AttemptID != ids[i] || r.CPUMillis != 400 || r.MemoryBytes != 1024 || r.MemoryUnconsumed != 1024 || r.GPU != "GPU-a" {
+		if r.AttemptID != ids[i] || r.CPUMillis != 400 || r.MemoryBytes != 32<<20 || r.MemoryUnconsumed != 32<<20 || r.GPU != "GPU-a" {
 			t.Fatalf("phase %d reserve wrong: %+v", i, r)
 		}
 	}

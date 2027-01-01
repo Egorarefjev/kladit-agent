@@ -74,8 +74,12 @@ the number of unique allowlisted physical GPUs and by `limits`, which stay
 per-job limits and a total machine ceiling — never multiplied by the number
 of cards or slots. Each launch occupies one physical GPU exclusively.
 Parallelism applies only to GPU work in `pinned` and `pool` queues;
-Direct and CPU-only work remains exclusive to the whole server, and steps
-of one group stay sequential. See the `sync-v2` contract in
+Direct and CPU-only launches are supported on v1 workers only. A worker
+finishes its current v1 job before upgrading. After the first successful
+v2 sync, the API refuses v1 for this generation. The worker persists that
+choice across restarts and drain. Reducing the limit to one pauses new GPU
+assignments on an upgraded worker. It does not restore CPU scheduling.
+Steps of one group stay sequential. See the `sync-v2` contract in
 `docs/fixtures/parallel-gpu-v2.json`. `worker --check` reports the effective
 `effective_parallel_slots` (clamped to at least 1) after preflight; enabling the field alone does not issue parallel
 work until the backend supports `sync-v2`.
@@ -200,7 +204,7 @@ operator before retirement. Deleting history can defeat replay protection.
 For `sync-v2`, a late ACK or replayed assignment for an attempt whose terminal
 ACK already freed its slot is a no-op: it does not reactivate the completed
 attempt or stop the attempt now occupying the slot. A `sync-v2` HTTP `404`
-with no active reserves is explicit unavailability: the supervisor falls back
+before the first successful v2 response and with no active reserves indicates unavailability: the supervisor falls back
 to single-slot `sync` for the rest of that Run, even if a v1 assignment
 later becomes active, and durably resets `slot_count` to `1` only while
 no slot is active. With any active slot it stays on

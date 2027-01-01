@@ -145,13 +145,13 @@ func TestJobsV2Protocol(t *testing.T) {
 			t.Error("bad v2 handshake")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(JobsResponseV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 1, SlotCount: 2, SlotReady: &ready})
+		_ = json.NewEncoder(w).Encode(JobsResponseV2{Version: 2, WorkerGeneration: workerGeneration, Slot: 1, SlotCount: 2})
 	}))
 	defer server.Close()
 	c := trustedClient(t, server)
 	req := JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", ParallelGPUCapability}, ExecuteAllowed: true, Slot: 1, SlotCount: 2, SlotReady: &ready, AccountedAttemptIDs: []string{workerGeneration}}
 	resp, err := c.SyncJobsV2(context.Background(), req)
-	if err != nil || resp.Slot != 1 || resp.SlotCount != 2 || resp.SlotReady == nil || !*resp.SlotReady {
+	if err != nil || resp.Slot != 1 || resp.SlotCount != 2 {
 		t.Fatal("sync-v2 handshake failed", err)
 	}
 	// Invalid requests must be rejected locally before any HTTP call.
@@ -177,7 +177,7 @@ func TestJobsV2AcceptsServerResponseAndRejectsUnboundAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	server2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"assignment":{"slot":0,"job_id":%q,"attempt_id":%q,"worker_generation":%q,"spec":{},"spec_hash":%q,"assignment_token":%q,"state":"assigned","acknowledged_seq":0,"prepare_deadline_at":"2099-01-01T00:00:00Z"}}`, workerGeneration, workerGeneration, workerGeneration, workerGeneration, strings.Repeat("a", 64), testToken)
+		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"assignment":{"slot":0,"job_id":%q,"attempt_id":%q,"worker_generation":%q,"spec":{},"spec_hash":%q,"assignment_token":%q,"state":"assigned","acknowledged_seq":0,"prepare_deadline_at":"2099-01-01T00:00:00Z"}}`, workerGeneration, workerGeneration, workerGeneration, workerGeneration, strings.Repeat("a", 64), testToken)
 	}))
 	defer server2.Close()
 	c2 := trustedClient(t, server2)
@@ -198,13 +198,13 @@ func TestJobsV2WirePreservesSlotZeroAndEmptyAccountedIDs(t *testing.T) {
 			t.Error("slot zero or empty accounted list was omitted or encoded as null")
 			return
 		}
-		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":null}`, workerGeneration)
+		fmt.Fprintf(w, `{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":null}`, workerGeneration)
 	}))
 	defer server.Close()
 	c := trustedClient(t, server)
 	req := JobsRequestV2{Version: 2, WorkerGeneration: workerGeneration, AgentVersion: "test", Capabilities: []string{"jobs.execute.v1", ParallelGPUCapability}, ExecuteAllowed: true, PreflightOK: true, Slot: 0, SlotCount: 1, SlotReady: &ready, AccountedAttemptIDs: []string{}}
 	resp, err := c.SyncJobsV2(context.Background(), req)
-	if err != nil || resp.Slot != 0 || resp.SlotCount != 1 || resp.SlotReady == nil || *resp.SlotReady {
+	if err != nil || resp.Slot != 0 || resp.SlotCount != 1 {
 		t.Fatal("slot-zero sync-v2 handshake failed", err)
 	}
 }
@@ -267,7 +267,7 @@ func TestJobsV2RejectsInvalidResponses(t *testing.T) {
 	otherGeneration := "12345678-1234-4234-8234-123456789abd"
 	otherAttempt := "12345678-1234-4234-8234-123456789def"
 	validBody := func() string {
-		return fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":null}`, workerGeneration)
+		return fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":null}`, workerGeneration)
 	}
 	for _, test := range []struct {
 		name       string
@@ -275,19 +275,19 @@ func TestJobsV2RejectsInvalidResponses(t *testing.T) {
 		withReport bool
 	}{
 		{"version 1", strings.Replace(validBody(), `"version":2`, `"version":1`, 1), false},
-		{"generation mismatch", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":null}`, otherGeneration), false},
+		{"generation mismatch", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":null}`, otherGeneration), false},
 		{"slot mismatch", strings.Replace(validBody(), `"slot":0`, `"slot":1`, 1), false},
 		{"slot_count mismatch", strings.Replace(validBody(), `"slot_count":1`, `"slot_count":2`, 1), false},
 		{"unknown field", strings.Replace(validBody(), `"assignment":null`, `"assignment":null,"unknown":true`, 1), false},
 		{"trailing JSON", validBody() + " {}", false},
 		{"oversized", strings.Repeat("x", 32769), false},
-		{"ack seq zero", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":{"attempt_id":%q,"seq":0},"assignment":null}`, workerGeneration, workerGeneration), false},
-		{"ack bad attempt", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":{"attempt_id":"bad","seq":1},"assignment":null}`, workerGeneration), false},
-		{"ack seq too large", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":{"attempt_id":%q,"seq":9007199254740992},"assignment":null}`, workerGeneration, workerGeneration), false},
-		{"ack binding mismatch", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":{"attempt_id":%q,"seq":1},"assignment":null}`, workerGeneration, otherAttempt), true},
-		{"assignment bad token", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":%s}`, workerGeneration, assignment("short", strings.Repeat("a", 64), workerGeneration)), false},
-		{"assignment bad spec_hash", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":%s}`, workerGeneration, assignment(testToken, "bad", workerGeneration)), false},
-		{"assignment bad generation", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"slot_ready":false,"ack":null,"assignment":%s}`, workerGeneration, assignment(testToken, strings.Repeat("a", 64), otherGeneration)), false},
+		{"ack seq zero", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":{"attempt_id":%q,"seq":0},"assignment":null}`, workerGeneration, workerGeneration), false},
+		{"ack bad attempt", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":{"attempt_id":"bad","seq":1},"assignment":null}`, workerGeneration), false},
+		{"ack seq too large", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":{"attempt_id":%q,"seq":9007199254740992},"assignment":null}`, workerGeneration, workerGeneration), false},
+		{"ack binding mismatch", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":{"attempt_id":%q,"seq":1},"assignment":null}`, workerGeneration, otherAttempt), true},
+		{"assignment bad token", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":%s}`, workerGeneration, assignment("short", strings.Repeat("a", 64), workerGeneration)), false},
+		{"assignment bad spec_hash", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":%s}`, workerGeneration, assignment(testToken, "bad", workerGeneration)), false},
+		{"assignment bad generation", fmt.Sprintf(`{"version":2,"worker_generation":%q,"slot":0,"slot_count":1,"ack":null,"assignment":%s}`, workerGeneration, assignment(testToken, strings.Repeat("a", 64), otherGeneration)), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, test.body) }))

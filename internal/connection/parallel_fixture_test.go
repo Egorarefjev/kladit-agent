@@ -56,10 +56,10 @@ func TestParallelGPUFixtureContract(t *testing.T) {
 			t.Fatalf("fixture case %q missing expected response", c.Name)
 		}
 		var expected JobsResponseV2
-		if json.Unmarshal(c.Response, &expected) != nil || expected.Version != 2 || expected.Slot != req.Slot || expected.SlotCount != req.SlotCount || expected.SlotReady == nil {
+		if json.Unmarshal(c.Response, &expected) != nil || expected.Version != 2 || expected.Slot != req.Slot || expected.SlotCount != req.SlotCount {
 			t.Fatalf("fixture case %q response mismatch", c.Name)
 		}
-		if req.Report != nil && expected.Assignment != nil {
+		if req.Report != nil && expected.Assignment != nil && expected.Assignment.AttemptID != req.Report.AttemptID {
 			t.Fatalf("fixture case %q gives a new assignment in a report request", c.Name)
 		}
 		// Case-specific invariants.
@@ -94,7 +94,7 @@ func TestParallelGPUFixtureContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fixture case %q transport failed: %v", c.Name, err)
 		}
-		if got.Version != expected.Version || got.WorkerGeneration != expected.WorkerGeneration || got.Enabled != expected.Enabled || got.Slot != expected.Slot || got.SlotCount != expected.SlotCount || got.SlotReady == nil || expected.SlotReady == nil || *got.SlotReady != *expected.SlotReady {
+		if got.Version != expected.Version || got.WorkerGeneration != expected.WorkerGeneration || got.Enabled != expected.Enabled || got.Slot != expected.Slot || got.SlotCount != expected.SlotCount {
 			t.Fatalf("fixture case %q transport response mismatch: got %+v want %+v", c.Name, got, expected)
 		}
 		if (got.ACK == nil) != (expected.ACK == nil) || (got.ACK != nil && expected.ACK != nil && (got.ACK.AttemptID != expected.ACK.AttemptID || got.ACK.Seq != expected.ACK.Seq)) {
